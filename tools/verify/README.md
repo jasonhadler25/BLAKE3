@@ -4,7 +4,7 @@ These tools compare assembled kernels with the compression function of the
 Lean specification of BLAKE3 (`c2sp/BLAKE3/`). A completed case covers every
 input, key, counter, and flags value under its harness's contract.
 See [the Rust API check](api/README.md) for a separate, offline proof of
-`throughput::left_len` and the walk's `tree::left_len` adapter.
+`throughput::left_len` and the generic Rust tree walk under kernel contracts.
 
 Commands:
 

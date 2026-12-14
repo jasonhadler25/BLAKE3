@@ -1,4 +1,4 @@
-"""Check both Cargo translations of the actual tree split. See README.md.
+"""Check both Cargo translations of the split and generic tree. See README.md.
 
     python3 -I -B tools/verify/api/check.py NEW_DIRECTORY
 
@@ -25,15 +25,25 @@ TARGET = 'aarch64-apple-darwin'
 RUST = '739adecd444342128b4ef32cbbd8352856cb1651'
 LEAN = '611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9'
 AENEAS = 'nightly-2026.12.12-b89ab1e'
-ROOTS = ['throughput::left_len', 'tree::left_len']
+ROOTS = ['tree::wide', 'tree::root_children', 'tree::hash']
+LOCAL = ROOTS + ['throughput::left_len', 'tree::left_len', 'tree::children',
+                 'tree::root_children_with', 'tree::hash_tree']
 MODELS = {'Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from',
-          'core.num.error.TryFromIntError.Insts.CoreFmtDebug.fmt'}
-MODULES = 'Api/Types Api/FunsExternal Api/Funs Blake3 Theorems Checked Split Claims'.split()
+          'core.num.error.TryFromIntError.Insts.CoreFmtDebug.fmt', 'core.ops.range.RangeInclusive.contains'}
+MODULES = ('Api/Types Api/FunsExternal Api/Funs Blake3 Theorems Checked Split Walk/Cut Walk/Chunks '
+           'Walk/Codec Walk/Contract Walk/Steps Walk/Wide Walk/Children Walk/Hash Walk/Model Claims').split()
 # External correctness hypotheses, not ordinary domain conditions on inputs.
 CLAIMS = {'Split.left_len': [], 'Split.walk': [], 'Split.refused': []}
 NATIVE = 'not run here; run prove_hybrid.py c1 c1u separately'
-REQUIRED = ['actual_api.throughput.left_len', 'actual_api.tree.left_len', 'Blake3.leftCount']
-LOWERINGS = Counter({'U64.sub': 1, 'U32.sub': 2, 'U64.shl': 1, 'U64.mul': 1})
+CLAIMS['Walk.shortcut'] = []
+for name in ('wide','finish','children','root_children','hash'):
+    CLAIMS['Walk.'+name] = ['Walk.Laws']
+CLAIMS.update({'Walk.realized': [], 'Walk.five': []})
+REQUIRED = ['actual_api.'+r.replace('::', '.') for r in LOCAL]
+REQUIRED += ['actual_api.tree.children_loop.body', 'actual_api.tree.children_loop',
+             'Blake3.leftCount', 'Blake3.blake3', 'Blake3.tree.go', 'Blake3.BLAKE3_COMPRESS']
+LOWERINGS = Counter({'U64.sub': 1, 'U32.sub': 2, 'U64.shl': 1, 'U64.mul': 1,
+                     'Usize.mul': 3, 'Usize.add': 2, 'U64.add': 1})
 
 
 def digest(path):
@@ -94,7 +104,7 @@ def bind(raw, gen, diagnostics, profile):
     assert crate['runtime_checks'] == dict(ub_checks=dev, overflow_checks=dev, contract_checks=False)
     assert all('Structured' in d['body'] for d in crate['fun_decls'] if d and d['item_meta']['is_local'])
     assert {d['lean_name'] for d in tr['functions'] if d['is_opaque']} == MODELS
-    assert {d['rust_name'] for d in tr['functions'] if d['is_local']} == {'blake3_servil_core::'+r for r in ROOTS}
+    assert {d['rust_name'] for d in tr['functions'] if d['is_local']} == {'blake3_servil_core::'+r for r in LOCAL}
     assert {f.name for f in raw.glob('*.lean')} == {'Types.lean','Funs.lean','FunsExternal_Template.lean'}
     clean = re.sub(r'\x1b\[[0-9;]*m', '', diagnostics)
     assert '[Warn' not in clean and '[Error' not in clean, clean[-2000:]
@@ -114,7 +124,7 @@ def profile_delta(checked, release):
         m = re.fullmatch(r'((?:let \w+ ← )lift|ok) \(Std\.(U\w+)\.wrapping_(\w+) (\S+) (\S+)\)', after.strip())
         assert m, (before, after)
         prefix, ty, op, x, y = m.groups()
-        symbol = {'sub': '-', 'mul': '*', 'shl': '<<<'}[op]
+        symbol = {'sub': '-', 'mul': '*', 'shl': '<<<', 'add': '+'}[op]
         assign = prefix.removesuffix('lift') if prefix != 'ok' else ''
         assert before.strip() == f'{assign}{x} {symbol} {y}', (before, after)
         seen[f'{ty}.{op}'] += 1

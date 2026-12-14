@@ -11,6 +11,14 @@ CASES = [
     ('split', 'throughput.rs', 'let chunks = (len - 1) / CHUNK_LEN as u64;',
      'let chunks = (len - 2) / CHUNK_LEN as u64;', 'dev', 'Split'),
     ('release', 'throughput.rs', SPLIT, '    #[cfg(debug_assertions)]\n'+SPLIT, 'release', 'Split'),
+    ('advance', 'tree.rs', 'counter + (l / CHUNK_LEN) as u64, hi', 'counter + l as u64, hi', 'dev', 'Walk-Wide'),
+    ('early', 'tree.rs', 'while n > 2 {', 'while n > 3 {', 'dev', 'Walk-Children'),
+    ('swap', 'tree.rs', '    [cvs[0], cvs[1]]\n}', '    [cvs[1], cvs[0]]\n}', 'dev', 'Walk-Children'),
+    ('shortcut', 'tree.rs', '        if input.len().is_power_of_two() {\n'
+     '            assert_eq!(n, degree, "a whole subtree cut fills degree values");\n        }\n',
+     '', 'dev', 'Walk-Steps'),
+    ('distance', 'tree.rs', 'wide(k, a, b.len() + ahead, counter, lo)',
+     'wide(k, a, ahead, counter, lo)', 'dev', 'Walk-Wide'),
 ]
 
 
