@@ -19,6 +19,17 @@ CASES = [
      '', 'dev', 'Walk-Steps'),
     ('distance', 'tree.rs', 'wide(k, a, b.len() + ahead, counter, lo)',
      'wide(k, a, ahead, counter, lo)', 'dev', 'Walk-Wide'),
+    ('root', 'lib.rs', 'const ROOT: u8 = 1 << 3;', 'const ROOT: u8 = 1 << 2;', 'dev', 'Packed'),
+    ('counter', 'throughput.rs', 'compress_one_at::<OUT_LEN>(input, counter, self.domain.key()',
+     'compress_one_at::<OUT_LEN>(input, 0, self.domain.key()', 'dev', 'Public'),
+    ('length', 'ffi_neon_hybrid.rs', 'let packed = flags as u64 | (block_len as u64) << 24u32;\n    call_in_place',
+     'let packed = flags as u64 | (block_len as u64) << 16u32;\n    call_in_place', 'dev', 'Kernel'),
+    ('order', 'ffi_packed.rs', 'dst.copy_from_slice(&w.to_le_bytes());',
+     'dst.copy_from_slice(&w.to_be_bytes());', 'dev', 'Encode'),
+    ('pad', 'ffi_packed.rs', 'let mut block = [0u8; crate::BLOCK_LEN];\n    block[..input.len()]',
+     'let mut block = [1u8; crate::BLOCK_LEN];\n    block[..input.len()]', 'dev', 'Packed'),
+    ('width', 'ffi_packed.rs', 'OUT == 16 || OUT == 32, "compress_one_at',
+     'OUT == 16 || OUT == 32 || OUT == 48, "compress_one_at', 'dev', 'Encode'),
 ]
 
 
@@ -41,7 +52,7 @@ def reject(folder, name, file, old, new, profile, module):
     if profile == 'release':
         assert (work/'dev/checked.json').exists(), 'dev should still pass'
     stage = work/profile
-    assert (stage/'obj/Api/Funs.olean').exists()
+    assert (stage/'obj/Api/Funs.olean').exists() and (stage/'obj/Signatures.olean').exists()
     errors = (stage/'log'/(module+'.log')).read_text()
     assert 'timeout' not in errors.lower() and 'unknown identifier' not in errors.lower(), name
     proof_error = next(s for s in errors.splitlines() if '.lean:' in s and ': error:' in s and 'unused' not in s.lower())

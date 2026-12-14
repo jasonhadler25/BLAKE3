@@ -1,4 +1,4 @@
-"""Check both Cargo translations of the split and generic tree. See README.md.
+"""Check both Cargo translations of the split, generic tree and compress_at. See README.md.
 
     python3 -I -B tools/verify/api/check.py NEW_DIRECTORY
 
@@ -19,19 +19,21 @@ import time
 
 ROOT = Path(__file__).resolve().parents[3]
 API = Path('tools/verify/api')
+sys.path.insert(0, str(ROOT/API))
+import block
+from certificate import replay
 SPEC = Path('c2sp/BLAKE3')
 REFERENCE = 'ef233d0586e1ba85ea3634be9fefb6721937504579ec50d73b47f300d092fd65'
 TARGET = 'aarch64-apple-darwin'
 RUST = '739adecd444342128b4ef32cbbd8352856cb1651'
 LEAN = '611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9'
 AENEAS = 'nightly-2026.12.12-b89ab1e'
-ROOTS = ['tree::wide', 'tree::root_children', 'tree::hash']
-LOCAL = ROOTS + ['throughput::left_len', 'tree::left_len', 'tree::children',
-                 'tree::root_children_with', 'tree::hash_tree']
-MODELS = {'Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from',
-          'core.num.error.TryFromIntError.Insts.CoreFmtDebug.fmt', 'core.ops.range.RangeInclusive.contains'}
-MODULES = ('Api/Types Api/FunsExternal Api/Funs Blake3 Theorems Checked Split Walk/Cut Walk/Chunks '
-           'Walk/Codec Walk/Contract Walk/Steps Walk/Wide Walk/Children Walk/Hash Walk/Model Claims').split()
+ROOTS = block.ROOTS + ['tree::wide', 'tree::root_children', 'tree::hash']
+MODELS = block.MODELS | {'Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from',
+                        'core.num.error.TryFromIntError.Insts.CoreFmtDebug.fmt', 'core.ops.range.RangeInclusive.contains'}
+MODULES = ('Api/TypesExternal Api/Types Api/Block Api/FunsExternal Api/Funs Signatures Blake3 Theorems '
+           'Checked Split Walk/Cut Walk/Chunks Walk/Codec Walk/Contract Walk/Steps Walk/Wide Walk/Children '
+           'Walk/Hash Walk/Model Window Bytes Key Kernel Encode Packed Public BlockClaims Claims').split()
 # External correctness hypotheses, not ordinary domain conditions on inputs.
 CLAIMS = {'Split.left_len': [], 'Split.walk': [], 'Split.refused': []}
 NATIVE = 'not run here; run prove_hybrid.py c1 c1u separately'
@@ -39,10 +41,9 @@ CLAIMS['Walk.shortcut'] = []
 for name in ('wide','finish','children','root_children','hash'):
     CLAIMS['Walk.'+name] = ['Walk.Laws']
 CLAIMS.update({'Walk.realized': [], 'Walk.five': []})
-REQUIRED = ['actual_api.'+r.replace('::', '.') for r in LOCAL]
-REQUIRED += ['actual_api.tree.children_loop.body', 'actual_api.tree.children_loop',
-             'Blake3.leftCount', 'Blake3.blake3', 'Blake3.tree.go', 'Blake3.BLAKE3_COMPRESS']
-LOWERINGS = Counter({'U64.sub': 1, 'U32.sub': 2, 'U64.shl': 1, 'U64.mul': 1,
+CLAIMS.update(block.CLAIMS)
+REQUIRED = ['Blake3.'+n for n in ('BLAKE3_COMPRESS', 'blake3', 'keyed_hash', 'hash', 'derive_key', 'leftCount', 'tree.go')]
+LOWERINGS = Counter({'U64.sub': 1, 'U32.sub': 2, 'U64.shl': 2, 'U64.mul': 1,
                      'Usize.mul': 3, 'Usize.add': 2, 'U64.add': 1})
 
 
@@ -56,8 +57,8 @@ def inputs(root):
     for folder in ('src', 'build', 'c', 'version', API):
         files += [p.relative_to(root) for p in (root/folder).rglob('*') if p.is_file() and
                   p.suffix in ('.rs', '.toml', '.S', '.lean', '.py') and 'target' not in p.relative_to(root).parts]
-    files += [SPEC/'Blake3.lean', SPEC/'Theorems.lean']
-    return {str(p): digest(root/p) for p in sorted(files)}
+    files += [SPEC/'Blake3.lean', SPEC/'Theorems.lean', *map(Path, block.NATIVE)]
+    return {str(p): digest(root/p) for p in sorted(set(files))}
 
 
 def clean_config(root):
@@ -102,16 +103,10 @@ def bind(raw, gen, diagnostics, profile):
     assert target['key'] == TARGET and target['value']['is_little_endian'] and target['value']['target_pointer_size'] == 8
     dev = profile == 'dev'
     assert crate['runtime_checks'] == dict(ub_checks=dev, overflow_checks=dev, contract_checks=False)
-    assert all('Structured' in d['body'] for d in crate['fun_decls'] if d and d['item_meta']['is_local'])
-    assert {d['lean_name'] for d in tr['functions'] if d['is_opaque']} == MODELS
-    assert {d['rust_name'] for d in tr['functions'] if d['is_local']} == {'blake3_servil_core::'+r for r in LOCAL}
-    assert {f.name for f in raw.glob('*.lean')} == {'Types.lean','Funs.lean','FunsExternal_Template.lean'}
-    clean = re.sub(r'\x1b\[[0-9;]*m', '', diagnostics)
-    assert '[Warn' not in clean and '[Error' not in clean, clean[-2000:]
-    (gen/'Api').mkdir()
-    for n in ('Types.lean', 'Funs.lean'):
-        shutil.copyfile(raw/n, gen/'Api'/n)
+    block.bind(raw, gen, tr, crate, diagnostics, MODELS)
+    functions = [('actual_api.' if d['is_opaque'] else '') + d['lean_name'] for d in tr['functions']]
     return dict(checks=crate['runtime_checks'], models=sorted(MODELS), roots=ROOTS,
+                cuts=sorted(block.CUTS.values()), functions=functions, warning='zip',
                 raw={p.name:digest(p) for p in raw.iterdir() if p.is_file()})
 
 
@@ -132,8 +127,6 @@ def profile_delta(checked, release):
 
 
 def check(work, profile):
-    sys.path.insert(0, str(ROOT/API))
-    from certificate import replay
     start = time.monotonic()
     print('Cargo profile:', profile, flush=True)
     work.mkdir()
@@ -149,11 +142,13 @@ def check(work, profile):
     for n in ('src', 'build', 'c', 'version', 'threads', 'test_vectors', str(API), str(SPEC)):
         shutil.copytree(ROOT/n, root/n, symlinks=True, ignore=shutil.ignore_patterns(
             '.git', 'target', '__pycache__', '.lake', '*.olean*'))
-    for n in ('Cargo.toml', 'build.rs', 'tools/release/Cargo.lock', 'tools/require_nextest.rs'):
+    evidence = [n for n in block.NATIVE if n.startswith('tools/')]
+    for n in ('Cargo.toml', 'build.rs', 'tools/release/Cargo.lock', 'tools/require_nextest.rs', *evidence):
         (root/n).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT/n, root/n)
     shutil.copyfile(root/'tools/release/Cargo.lock', root/'Cargo.lock')
     assert inputs(root) == original
+    block.reviewed(root, original)
     assert digest(root/SPEC/'Blake3.lean') == REFERENCE
     assert digest(root/SPEC/'Theorems.lean') == '2cd310511a0a1a608c8dabd4ff50ee28ca64d7151e52962a7c076b53e4a36b5b'
     lean = Path(os.environ['LEANBIN']).resolve()
@@ -189,8 +184,9 @@ def check(work, profile):
     assert AENEAS in run('version', ['aeneas','-version'])
     llbc = raw/'api.llbc'
     cmd = ['charon', 'cargo', '--sysroot', 'default', '--preset=aeneas', '--dest-file', llbc]
-    for item in ROOTS:
-        cmd += ['--start-from', 'crate::'+item]
+    for flag, items in (('--start-from', ROOTS), ('--opaque', block.CUTS)):
+        for item in items:
+            cmd += [flag, 'crate::'+item]
     opts = ['--release'] if profile=='release' else []
     sysroot = Path(run('sysroot', ['rustc','--print','sysroot']).strip())
     trace = run('charon', cmd+['--', '--lib', *opts, '--locked', '--target', TARGET, '-v'])
@@ -201,22 +197,31 @@ def check(work, profile):
     interface = bind(raw, gen, diagnostics, profile)
     sources = {}
     for name in MODULES:
-        cwd = (root/SPEC if name in ('Blake3','Theorems') else gen if name in ('Api/Types','Api/Funs') else root/API)
+        cwd = (root/SPEC if name in ('Blake3','Theorems') else gen if name in ('Api/Types','Api/Funs','Signatures') else root/API)
         output = obj/(name+'.olean')
         output.parent.mkdir(exist_ok=True)
         sources[name] = digest(cwd/(name+'.lean'))
-        msg = run(name, [lean/'lean', '-s', '192000', '-DwarningAsError=true', '-o', output, name+'.lean'], cwd)
+        msg = run(name, [lean/'lean', '-s', '192000', '-Dweak.linter.concreteInstances=false',
+                         '-DwarningAsError=true', '-o', output, name+'.lean'], cwd)
         if name == 'Claims':
             print(msg, end='')
             assert msg.splitlines() == [f"'{n}' depends on axioms: [propext, Classical.choice, Quot.sound]" for n in CLAIMS]
+    # Same mixed zip, both directions. Compare the translated loop bodies
+    # against the standard library on each profile; not a proof of std.
+    run('fixture-build', ['rustc', '--edition=2024', '-Dwarnings', '--target', TARGET,
+                          *(['-O'] if profile == 'release' else []), 'fixture.rs', '-o', work/'fixture'], root/API)
+    expected = run('fixture-rust', [work/'fixture'])
+    actual = run('fixture-lean', [lean/'lean', '-DwarningAsError=true', '--run', 'Compare.lean'], root/API)
+    assert actual == expected and len(expected.splitlines()) == 380, 'compare the two fixture logs'
     proof = work/'proof.ndjson'
     assert not run('export', [lean/'leanexport', 'Claims', '--', *CLAIMS], work, proof)
-    terms = replay(proof, digest(proof), CLAIMS, REQUIRED)
+    terms = replay(proof, digest(proof), CLAIMS, REQUIRED + interface['functions'])
     assert inputs(root) == original == inputs(ROOT)
     assert digest(root/'Cargo.lock') == original['tools/release/Cargo.lock']
     result = dict(profile=profile, target=TARGET, compiler=rust, extraction=interface, inputs=original,
                   assumptions=CLAIMS, native_evidence=NATIVE,
-                  sources=sources, proof=terms, seconds=round(time.monotonic()-start,3))
+                  sources=sources, proof=terms, fixtures=dict(rows=380, sha256=sha256(actual.encode()).hexdigest()),
+                  seconds=round(time.monotonic()-start,3))
     (work/'checked.json').write_text(json.dumps(result, sort_keys=True, indent=2)+'\n')
     print(profile, 'kernel accepted', terms['sha256'], result['seconds'], 's', flush=True)
     return result
@@ -227,6 +232,7 @@ def both(output):
     output.mkdir()
     a, b = (check(output/p,p) for p in ('dev','release'))
     assert a['inputs'] == b['inputs']
+    assert a['extraction']['functions'] == b['extraction']['functions'] and a['fixtures'] == b['fixtures']
     assert all(b['sources'][n] == h for n,h in a['sources'].items() if n!='Api/Funs')
     profile_delta(*[(output/p/'raw/Funs.lean').read_text() for p in ('dev','release')])
     assert a['proof']['definitions'] == b['proof']['definitions']

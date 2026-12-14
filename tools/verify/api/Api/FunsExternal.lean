@@ -1,5 +1,5 @@
 module
-public import Api.Types
+public import Api.Block
 @[expose] public section
 open Aeneas Aeneas.Std Result
 namespace actual_api
