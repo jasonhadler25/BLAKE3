@@ -21,4 +21,15 @@ def core.ops.range.RangeInclusive.contains {I T : Type _}
   if r.exhausted then ok false else
     let first ← lo.le r.start x
     if first then hi.le x r.«end» else ok false
+
+/-- Rust's u64::trailing_zeros returns a u32, including 64 on zero. -/
+def core.num.U64.trailing_zeros (n : U64) : Result U32 :=
+  ok ⟨.ofNat _ n.bv.ctz.toNat⟩
+
+/-- Flatten a shared slice of fixed-size arrays in order. The parent call
+    uses exactly two 32-byte arrays. -/
+def core.slice.SliceArray.as_flattened {T : Type u} {N : Usize} (s : Slice (Std.Array T N)) :
+    Result (Slice T) :=
+  let flat := s.val.flatMap Std.Array.val
+  if h : flat.length ≤ Usize.max then ok (.from flat h) else fail .panic
 end actual_api

@@ -30,6 +30,14 @@ CASES = [
      'let mut block = [1u8; crate::BLOCK_LEN];\n    block[..input.len()]', 'dev', 'Packed'),
     ('width', 'ffi_packed.rs', 'OUT == 16 || OUT == 32, "compress_one_at',
      'OUT == 16 || OUT == 32 || OUT == 48, "compress_one_at', 'dev', 'Encode'),
+    ('label', 'throughput.rs', '((level as u64 + 1) << LEVEL_SHIFT) + index',
+     '((level as u64 + 2) << LEVEL_SHIFT) + index', 'dev', 'Root-Place'),
+    ('last', 'throughput.rs', 'len >= 1 && len <= last_max(first_chunk)',
+     'len >= 1 && len < last_max(first_chunk)', 'dev', 'Root-Last'),
+    ('pair', 'throughput.rs', 'let pair = [*left, *right];',
+     'let pair = [*right, *left];', 'dev', 'Root-Parent'),
+    ('declared', 'throughput.rs', 'assert!(held == len, "the root\'s children hold',
+     'assert!(held <= len, "the root\'s children hold', 'dev', 'Root-Join'),
 ]
 
 

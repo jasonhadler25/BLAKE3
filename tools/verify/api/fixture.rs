@@ -13,7 +13,13 @@ fn main() {
             for (dst, &word) in output.chunks_exact_mut(4).zip(words.iter()) {
                 dst.copy_from_slice(&word.to_le_bytes());
             }
-            println!("{n} {m}: {loaded:?} {tail:?} {output:?}");
+            // Also exercise the two root-reconstruction bindings, including
+            // trailing_zeros(0) and every possible nonzero trailing count.
+            let i = (10 * n + m) as u64;
+            let first = if i == 0 { 0 } else { (2 * i + 1) << (i % 64) };
+            let pair = [[n as u8; 32], [m as u8 + 100; 32]];
+            let (zeros, flat) = (first.trailing_zeros(), pair.as_flattened());
+            println!("{n} {m}: {loaded:?} {tail:?} {output:?} {zeros} {flat:?}");
         }
     }
 }

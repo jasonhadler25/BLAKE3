@@ -63,7 +63,7 @@ inductive DomainOf (r : Runtime) : Mode → KeyWords → UInt32 → Prop where
 
 variable {m : Mode} {k : KeyWords} {f : UInt32}
 
-private theorem setup (mode : DomainOf host m k f) :
+theorem setup (mode : DomainOf host m k f) :
     ∃ d, TreeHasher.new m = ok ⟨d,false⟩ ∧ words d.key = k ∧ d.flags.val.toUInt32 = f := by
   have iv : words IV = Blake3.IV := by apply Vector.toList_inj.mp; rw [words_list,IV]; rfl
   have keyed : KEYED_HASH = ok 16#u8 := by rw [KEYED_HASH]; rfl

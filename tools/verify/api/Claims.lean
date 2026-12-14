@@ -1,5 +1,6 @@
 import Walk.Model
 import BlockClaims
+import Root.Join
 
 #print axioms Split.left_len
 #print axioms Split.walk
@@ -26,3 +27,13 @@ import BlockClaims
 #print axioms OneBlock.packed
 #print axioms OneBlock.Encode.invalid_width
 #print axioms OneBlock.instance_exists
+#print axioms Top.place
+#print axioms Top.invalid
+#print axioms Top.last
+#print axioms Top.check
+#print axioms Top.unset
+#print axioms Top.compatible
+#print axioms Top.parent
+#print axioms Top.join
+#print axioms Top.rebuild
+#print axioms Top.configured

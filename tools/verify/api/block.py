@@ -9,6 +9,7 @@ CUTS = {'platform::_::detect': 'platform.Platform.detect',
         'neon_hybrid::call_in_place': 'neon_hybrid.call_in_place'}
 CHUNKS = 'core.slice.iter.ChunksExactMut'
 MODELS = {'core.slice.Slice.as_chunks', 'core.slice.Slice.chunks_exact_mut',
+          'core.slice.SliceArray.as_flattened', 'core.num.U64.trailing_zeros',
           CHUNKS+'.Insts.CoreIterTraitsIteratorIteratorMutASlice.next',
           'U8.Insts.CoreConvertTryFromUsizeTryFromIntError.try_from'}
 CLAIMS = {'OneBlock.'+n: ['Ready','C1'] for n in ('keyed','plain','prepared')}
@@ -72,8 +73,8 @@ def bind(raw, gen, tr, crate, diagnostics, models):
     warnings = [s for s in clean.splitlines() if s.startswith('[Warn')]
     assert len(warnings) == 1 and "information for item 'zip'" in warnings[0] and '[Error' not in clean
     funs = (raw/'Funs.lean').read_bytes()
-    assert funs.count(b'Iterator.zip.trait_default') == 2
-    assert funs.count(b'Zip.Insts.CoreIterTraitsIteratorIteratorPair.next') == 2
+    assert funs.count(b'Iterator.zip.trait_default') == 3
+    assert funs.count(b'Zip.Insts.CoreIterTraitsIteratorIteratorPair.next') == 3
     ns, host = b'namespace actual_api\n', b'variable [host : Runtime]\n'
     # Parameter `platform` shadows the namespace in one invocation.
     # Fully qualify only that use. Removing the two insertions recovers every byte.

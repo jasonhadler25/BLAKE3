@@ -1,4 +1,4 @@
-"""Check both Cargo translations of the split, generic tree and compress_at. See README.md.
+"""Check both Cargo translations of the split, generic tree, compress_at and root_hash. See README.md.
 
     python3 -I -B tools/verify/api/check.py NEW_DIRECTORY
 
@@ -28,12 +28,14 @@ TARGET = 'aarch64-apple-darwin'
 RUST = '739adecd444342128b4ef32cbbd8352856cb1651'
 LEAN = '611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9'
 AENEAS = 'nightly-2026.12.12-b89ab1e'
-ROOTS = block.ROOTS + ['tree::wide', 'tree::root_children', 'tree::hash']
+ROOTS = block.ROOTS + ['tree::wide', 'tree::root_children', 'tree::hash', 'throughput::Cv::at',
+                       'throughput::LastCv::at', 'throughput::Cv::unset', 'throughput::TreeHasher::root_hash']
 MODELS = block.MODELS | {'Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from',
                         'core.num.error.TryFromIntError.Insts.CoreFmtDebug.fmt', 'core.ops.range.RangeInclusive.contains'}
 MODULES = ('Api/TypesExternal Api/Types Api/Block Api/FunsExternal Api/Funs Signatures Blake3 Theorems '
            'Checked Split Walk/Cut Walk/Chunks Walk/Codec Walk/Contract Walk/Steps Walk/Wide Walk/Children '
-           'Walk/Hash Walk/Model Window Bytes Key Kernel Encode Packed Public BlockClaims Claims').split()
+           'Walk/Hash Walk/Model Window Bytes Key Kernel Encode Packed Public BlockClaims '
+           'Root/Place Root/Last Root/Parent Root/Join Claims').split()
 # External correctness hypotheses, not ordinary domain conditions on inputs.
 CLAIMS = {'Split.left_len': [], 'Split.walk': [], 'Split.refused': []}
 NATIVE = 'not run here; run prove_hybrid.py c1 c1u separately'
@@ -42,9 +44,12 @@ for name in ('wide','finish','children','root_children','hash'):
     CLAIMS['Walk.'+name] = ['Walk.Laws']
 CLAIMS.update({'Walk.realized': [], 'Walk.five': []})
 CLAIMS.update(block.CLAIMS)
+CLAIMS.update({'Top.place': [], 'Top.invalid': [], 'Top.last': [], 'Top.check': [], 'Top.unset': [],
+               'Top.compatible': [], 'Top.parent': ['C1u'], 'Top.join': ['Ready','C1u'],
+               'Top.rebuild': ['Ready','C1u'], 'Top.configured': ['Ready','C1u','DomainOf']})
 REQUIRED = ['Blake3.'+n for n in ('BLAKE3_COMPRESS', 'blake3', 'keyed_hash', 'hash', 'derive_key', 'leftCount', 'tree.go')]
-LOWERINGS = Counter({'U64.sub': 1, 'U32.sub': 2, 'U64.shl': 2, 'U64.mul': 1,
-                     'Usize.mul': 3, 'Usize.add': 2, 'U64.add': 1})
+LOWERINGS = Counter({'U64.sub': 2, 'U32.sub': 3, 'U64.shl': 6, 'U64.mul': 2, 'U64.shr': 2,
+                     'Usize.mul': 3, 'Usize.add': 2, 'U64.add': 4, 'U32.add': 1})
 
 
 def digest(path):
@@ -119,7 +124,7 @@ def profile_delta(checked, release):
         m = re.fullmatch(r'((?:let \w+ ← )lift|ok) \(Std\.(U\w+)\.wrapping_(\w+) (\S+) (\S+)\)', after.strip())
         assert m, (before, after)
         prefix, ty, op, x, y = m.groups()
-        symbol = {'sub': '-', 'mul': '*', 'shl': '<<<', 'add': '+'}[op]
+        symbol = {'sub': '-', 'mul': '*', 'shl': '<<<', 'add': '+', 'shr': '>>>'}[op]
         assign = prefix.removesuffix('lift') if prefix != 'ok' else ''
         assert before.strip() == f'{assign}{x} {symbol} {y}', (before, after)
         seen[f'{ty}.{op}'] += 1

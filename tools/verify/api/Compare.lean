@@ -43,7 +43,13 @@ def row (n m : Nat) : Result String := do
   let words ← slice ((List.range m).map fun i => (⟨.ofNat _ (0x80604020+i*0x01010101)⟩ : U32))
   let (loaded,tail) ← decode buf src
   let output ← encode src words
-  ok s!"{n} {m}: {loaded.val.map UScalar.val} {tail.val.map UScalar.val} {output.val.map UScalar.val}"
+  let i := 10*n+m
+  let first : U64 := ⟨.ofNat _ (if i = 0 then 0 else (2*i+1) <<< (i%64))⟩
+  let zeros ← core.num.U64.trailing_zeros first
+  let pair := Std.Array.make 2#usize [Std.Array.repeat 32#usize (⟨.ofNat _ n⟩ : U8),
+    Std.Array.repeat 32#usize (⟨.ofNat _ (m+100)⟩ : U8)]
+  let flat ← core.slice.SliceArray.as_flattened pair.to_slice
+  ok s!"{n} {m}: {loaded.val.map UScalar.val} {tail.val.map UScalar.val} {output.val.map UScalar.val} {zeros.val} {flat.val.map UScalar.val}"
 end Compare
 
 def main : IO Unit := do
