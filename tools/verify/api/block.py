@@ -7,6 +7,9 @@ ROOTS = ['throughput::TreeHasher::new', 'throughput::TreeHasher::on_this_core',
 CUTS = {'platform::_::detect': 'platform.Platform.detect',
         'throughput::context_key': 'throughput.context_key',
         'neon_hybrid::call_in_place': 'neon_hybrid.call_in_place'}
+PENDING = {f'tree::_::{n}':f'tree.PlatformKernels.Insts.Blake3_servil_coreTreeKernels.{n}'
+           for n in ('chunks','parents','children','subtree','chunk_root')}
+CUTS.update(PENDING)
 CHUNKS = 'core.slice.iter.ChunksExactMut'
 MODELS = {'core.slice.Slice.as_chunks', 'core.slice.Slice.chunks_exact_mut',
           'core.slice.SliceArray.as_flattened', 'core.num.U64.trailing_zeros',
@@ -56,7 +59,7 @@ def reviewed(root, inputs):
 
 
 def bind(raw, gen, tr, crate, diagnostics, models):
-    """Check LLBC and Aeneas agree on where the three external calls are."""
+    """Require exactly the Runtime and Pending boundaries in LLBC and Aeneas."""
     opaque = {d['def_id']: d['lean_name'] for d in tr['functions'] if d['is_opaque'] and d['is_local']}
     assert set(opaque.values()) == set(CUTS.values()) and len(opaque) == len(CUTS)
     local = [d for d in crate['fun_decls'] if d and d['item_meta']['is_local']]
@@ -75,7 +78,7 @@ def bind(raw, gen, tr, crate, diagnostics, models):
     funs = (raw/'Funs.lean').read_bytes()
     assert funs.count(b'Iterator.zip.trait_default') == 3
     assert funs.count(b'Zip.Insts.CoreIterTraitsIteratorIteratorPair.next') == 3
-    ns, host = b'namespace actual_api\n', b'variable [host : Runtime]\n'
+    ns, host = b'namespace actual_api\n', b'variable [host : Runtime] [pending : Pending]\n'
     # Parameter `platform` shadows the namespace in one invocation.
     # Fully qualify only that use. Removing the two insertions recovers every byte.
     use = b'platform.Platform.compress_in_place platform '
@@ -96,8 +99,9 @@ def bind(raw, gen, tr, crate, diagnostics, models):
         assert name not in seen
         seen.add(name)
         ext = name in CUTS.values()
+        slot = 'Pending' if name in PENDING.values() else 'Runtime'
         args = (' r' if ext else '') + ''.join(' '+v for v in re.findall(r'[({](\w+)\s*:\s+', sig))
-        examples.append('example' + (' (r : Runtime)' if ext else '') + sig.rstrip() +
+        examples.append('example' + (f' (r : {slot})' if ext else '') + sig.rstrip() +
                         ' := @actual_api.' + name + args)
     assert seen == models | set(CUTS.values()) and len(seen) == template.count('axiom')
     (gen/'Signatures.lean').write_text('\n'.join(examples)+'\n')

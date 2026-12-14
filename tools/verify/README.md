@@ -5,7 +5,9 @@ Lean specification of BLAKE3 (`c2sp/BLAKE3/`). A completed case covers every
 input, key, counter, and flags value under its harness's contract.
 See [the Rust API check](api/README.md) for a separate, offline proof of
 `throughput::left_len`, the generic tree walk, `TreeHasher::compress_at`
-and `TreeHasher::root_hash` under their respective contracts.
+and `TreeHasher::root_hash` under their respective contracts. It also
+checks the degree and root parent of the AArch64 serial tree adapter;
+five other methods remain assumptions there.
 
 Commands:
 

@@ -38,6 +38,10 @@ CASES = [
      'let pair = [*right, *left];', 'dev', 'Root-Parent'),
     ('declared', 'throughput.rs', 'assert!(held == len, "the root\'s children hold',
      'assert!(held <= len, "the root\'s children hold', 'dev', 'Root-Join'),
+    ('degree', 'platform.rs', 'Platform::NEON => const { checked_degree(16) },',
+     'Platform::NEON => const { checked_degree(8) },', 'dev', 'Backend'),
+    ('parent', 'tree.rs', '0, self.flags | crate::PARENT | crate::ROOT);',
+     '0, self.flags | crate::PARENT);', 'dev', 'Backend'),
 ]
 
 
@@ -64,7 +68,13 @@ def reject(folder, name, file, old, new, profile, module):
     errors = (stage/'log'/(module+'.log')).read_text()
     assert 'timeout' not in errors.lower() and 'unknown identifier' not in errors.lower(), name
     proof_error = next(s for s in errors.splitlines() if '.lean:' in s and ': error:' in s and 'unused' not in s.lower())
-    assert any(s in proof_error for s in ('unsolved goals','Tactic `','Type mismatch','omega could not')), proof_error
+    if name == 'degree':
+        # The proof uses an equality constructor: require the disagreement
+        # between the extracted NEON branch and the expected degree.
+        assert 'Application type mismatch' in proof_error and 'rfl' in errors
+        assert 'platform.Platform.NEON => ok 8#usize' in errors and 'ok (width platform.Platform.NEON)' in errors
+    else:
+        assert any(s in proof_error for s in ('unsolved goals','Tactic `','Type mismatch','omega could not')), proof_error
     if name == 'release':
         assert 'unsolved goals' in proof_error and 'fail Error.assertionFailure' in errors
     print(f'{name}: rejected in {profile} at {proof_error}', flush=True)

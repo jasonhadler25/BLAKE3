@@ -18,10 +18,10 @@ theorem compatible (p : platform.Platform) : ∃ r, r.detect = ok p ∧ C1 r ∧
   refine ⟨{exampleHost p with kernel := fun _ => (exampleHost p).kernel false},rfl,h,?_⟩
   exact fun cv b f => h cv b 0#u64 64#u8 f (by decide)
 
-private def joined (l r : Digest) : Block := .from (l.val ++ r.val)
+def joined (l r : Digest) : Block := .from (l.val ++ r.val)
   (by rw [List.length_append,l.property,r.property]; rfl)
 
-private theorem flatten (l r : Digest) :
+theorem flatten (l r : Digest) :
     core.slice.SliceArray.as_flattened (Std.Array.make 2#usize [l,r]).to_slice = ok (joined l r).to_slice := by
   have fit : (l.val ++ r.val).length ≤ Usize.max := by
     rw [List.length_append,l.property,r.property,lit]; scalar_tac
@@ -29,20 +29,20 @@ private theorem flatten (l r : Digest) :
     List.flatMap_cons,List.flatMap_nil,List.append_nil,fit,↓reduceDIte]
   apply congrArg ok; apply Slice.ext; rw [Slice.from_val,Std.Array.val_to_slice,joined,Std.Array.from_val]
 
-private theorem view (b : Block) :
+theorem view (b : Block) :
     core.array.TryFromSharedArraySlice.try_from 64#usize b.to_slice = ok (.Ok b) := by
   have l : b.to_slice.len = 64#usize := UScalar.eq_of_val_eq (by simp)
   simp only [core.array.TryFromSharedArraySlice.try_from,l,↓reduceDIte]
   apply congrArg ok; apply congrArg core.result.Result.Ok; apply Std.Array.ext
   rw [Std.Array.from_val,Std.Array.val_to_slice]
 
-private theorem length :
+theorem length :
     U8.Insts.CoreConvertTryFromUsizeTryFromIntError.try_from BLOCK_LEN = ok (.Ok 64#u8) := by
   simp only [BLOCK_LEN,U8.Insts.CoreConvertTryFromUsizeTryFromIntError.try_from,core.num.tryFromUScalar,lit]
   rw [ite_eq_left (by rw [UScalar.max,UScalarTy.U8_numBits_eq]; decide)]
   congr 2; apply UScalar.eq_of_val_eq; rw [UScalar.cast_val_eq,lit,lit]; rfl
 
-private theorem blockWords (l r : Words) :
+theorem blockWords (l r : Words) :
     Blake3.wordsLE (bytes (joined (pack l) (pack r)).val) 0 16 = l ++ r := by
   have pair : bytes (joined (pack l) (pack r)).val = Blake3.bytesLE (l ++ r).toList := by
     apply ByteArray.ext; apply Array.toList_inj.mp
@@ -71,7 +71,7 @@ theorem encode (cv : CV) : hasher.le_bytes cv = ok (pack (words cv)) := by
     fun a b e => congrArg (fun u : UInt8 => (⟨u.toBitVec⟩ : U8)) e))
   rw [post,Walk.packed]
 
-private theorem flags (f : U8) : (f ||| 4#u8 ||| 8#u8).val.toUInt32 =
+theorem flags (f : U8) : (f ||| 4#u8 ||| 8#u8).val.toUInt32 =
     (f.val.toUInt32 ||| Blake3.PARENT ||| Blake3.ROOT) := by
   apply UInt32.toNat_inj.mp
   have h (a : U8) : a.val.toUInt32.toNat = a.val := by

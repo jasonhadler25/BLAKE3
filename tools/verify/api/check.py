@@ -1,4 +1,4 @@
-"""Check both Cargo translations of the split, generic tree, compress_at and root_hash. See README.md.
+"""Check both Cargo translations, including the concrete serial adapter. See README.md.
 
     python3 -I -B tools/verify/api/check.py NEW_DIRECTORY
 
@@ -29,13 +29,14 @@ RUST = '739adecd444342128b4ef32cbbd8352856cb1651'
 LEAN = '611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9'
 AENEAS = 'nightly-2026.12.12-b89ab1e'
 ROOTS = block.ROOTS + ['tree::wide', 'tree::root_children', 'tree::hash', 'throughput::Cv::at',
-                       'throughput::LastCv::at', 'throughput::Cv::unset', 'throughput::TreeHasher::root_hash']
+                       'throughput::LastCv::at', 'throughput::Cv::unset', 'throughput::TreeHasher::root_hash',
+                       'hash_serial_on']
 MODELS = block.MODELS | {'Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from',
                         'core.num.error.TryFromIntError.Insts.CoreFmtDebug.fmt', 'core.ops.range.RangeInclusive.contains'}
 MODULES = ('Api/TypesExternal Api/Types Api/Block Api/FunsExternal Api/Funs Signatures Blake3 Theorems '
            'Checked Split Walk/Cut Walk/Chunks Walk/Codec Walk/Contract Walk/Steps Walk/Wide Walk/Children '
            'Walk/Hash Walk/Model Window Bytes Key Kernel Encode Packed Public BlockClaims '
-           'Root/Place Root/Last Root/Parent Root/Join Claims').split()
+           'Root/Place Root/Last Root/Parent Root/Join Backend Claims').split()
 # External correctness hypotheses, not ordinary domain conditions on inputs.
 CLAIMS = {'Split.left_len': [], 'Split.walk': [], 'Split.refused': []}
 NATIVE = 'not run here; run prove_hybrid.py c1 c1u separately'
@@ -47,6 +48,8 @@ CLAIMS.update(block.CLAIMS)
 CLAIMS.update({'Top.place': [], 'Top.invalid': [], 'Top.last': [], 'Top.check': [], 'Top.unset': [],
                'Top.compatible': [], 'Top.parent': ['C1u'], 'Top.join': ['Ready','C1u'],
                'Top.rebuild': ['Ready','C1u'], 'Top.configured': ['Ready','C1u','DomainOf']})
+CLAIMS.update({'Backend.degree': [], 'Backend.parent': ['C1'], 'Backend.serial': ['C1','Walk.Rows'],
+               'Backend.witness': []})
 REQUIRED = ['Blake3.'+n for n in ('BLAKE3_COMPRESS', 'blake3', 'keyed_hash', 'hash', 'derive_key', 'leftCount', 'tree.go')]
 LOWERINGS = Counter({'U64.sub': 2, 'U32.sub': 3, 'U64.shl': 6, 'U64.mul': 2, 'U64.shr': 2,
                      'Usize.mul': 3, 'Usize.add': 2, 'U64.add': 4, 'U32.add': 1})

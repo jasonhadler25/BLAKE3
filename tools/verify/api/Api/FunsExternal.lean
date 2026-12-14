@@ -32,4 +32,22 @@ def core.slice.SliceArray.as_flattened {T : Type u} {N : Usize} (s : Slice (Std.
     Result (Slice T) :=
   let flat := s.val.flatMap Std.Array.val
   if h : flat.length ≤ Usize.max then ok (.from flat h) else fail .panic
+
+/-- The five methods of PlatformKernels that remain open. No slots for
+    degree, the root parent, the generic algorithm, or hash_serial_on. -/
+class Pending where
+  chunks : tree.PlatformKernels → Slice U8 → U64 → Slice Key → Result (Usize × Slice Key)
+  parents : tree.PlatformKernels → Slice Key → Slice Key → Result (Usize × Slice Key)
+  subtree : tree.PlatformKernels → Slice U8 → Usize → U64 → Slice Key → Result (Option Usize × Slice Key)
+  children : tree.PlatformKernels → Slice U8 → Usize → U64 → Result (Option (Std.Array Key 2#usize))
+  chunk_root : tree.PlatformKernels → Slice U8 → Result Key
+
+namespace tree.PlatformKernels.Insts.Blake3_servil_coreTreeKernels
+variable [pending : Pending]
+abbrev chunks := pending.chunks
+abbrev parents := pending.parents
+abbrev subtree := pending.subtree
+abbrev children := pending.children
+abbrev chunk_root := pending.chunk_root
+end tree.PlatformKernels.Insts.Blake3_servil_coreTreeKernels
 end actual_api
