@@ -76,6 +76,15 @@ The checker extracts `hash_serial_on` and its actual trait dictionary. Besides `
 * **Lazy Merkle stack push & chunk-boundary rollover ([hasher/StackFill.lean](hasher/StackFill.lean)).** Proves `hasher::push` exact binary-counter merge (`popcount(counter - initial)`) + CV push, and `hasher::fill` across all three regimes (empty chunk no-op, partial-chunk accumulation with empty remainder and untouched stack, and full-chunk rollover computing `Output::chaining_value`, pushing onto `CvStack`, initializing `ChunkState::new key (counter + 1) flags platform`, and returning the exact unconsumed tail).
 * **Planted semantic fault controls ([hasher_controls.py](hasher_controls.py)).** Ten planted Rust faults across `src/convenience.rs`, `src/incremental.rs`, `src/lib.rs`, and `src/hasher.rs` (wrong flags in `convenience::hash`, wrong `HintCode` threshold or saturation, `Finishing` tag collision, off-by-one `check_input_room`, inverted `mark_finishing` or `Domain::is_plain`, strict `<` single-chunk staged bound, wrong `push` merge target, and skipped counter increment in `fill`), each translating cleanly and failing in its exact target Lean module (`HashApi`, `State`, or `StackFill`).
 
+## Constant-time slice equality, C ABI descriptors, `Domain`/`Mode` key derivation, and parallel Merkle-tree algebra checks
+
+[extra_check.py](extra_check.py) runs the same offline dual-profile (`dev` and `release`) Charon/Aeneas/Lean 4.36.0 pipeline on 22 additional unmodified roots across `src/ct.rs`, `src/output_common.rs`, `src/lib.rs`, and `src/throughput.rs`, checking **27** additional source statements per profile:
+
+* **Constant-time slice comparison, views, and C ABI descriptor zero-padding ([extra/CtDesc.lean](extra/CtDesc.lean)).** Proves `ct::eq_slice_32` exact length-32 rejection and equality under `ct::eq_32`, `ContextKey::{from_bytes, as_bytes}` bijection, `Hash::as_slice` / `HexHash::as_bytes` exact views, and `output_common::Input::new` exact zero-initialization of all 6 C ABI padding bytes.
+* **`context_key` and all four `Domain::from_mode` variants ([extra/DomainMode.lean](extra/DomainMode.lean)).** Closes the raw-context `throughput::context_key` cut against C2SP `Blake3.blake3 Blake3.IV Blake3.DERIVE_KEY_CONTEXT`, and proves `Domain::{plain, from_mode, key, flags}` and `TreeHasher::of_domain` exact against C2SP `Blake3.lean` across `Plain`, `Keyed`, `DeriveKey` (two-stage `Blake3.derive_key`), and `DeriveKeyWith`.
+* **Parallel Merkle-tree coordinate algebra and right-edge reduction ([extra/TreeAlgebra.lean](extra/TreeAlgebra.lean)).** Proves `throughput::level_of` exact power-of-two chunk height and refusal, `throughput::place` & `throughput::subtree_place` exact packing and `1024 * 2^level` length check, `throughput::half_places` & `Cv::halves_bytes` exact parallel-pool sibling guard (accepting valid child halves and refusing swapped, unset, or wrong-subtree CVs), `Cv`/`LastCv` accessors, and `TreeHasher::last_parent_cv` exact right-edge C2SP `Blake3.parentNode` merge and non-sibling refusal.
+* **Planted semantic fault controls ([extra_controls.py](extra_controls.py)).** Ten planted Rust faults across `src/ct.rs`, `src/output_common.rs`, `src/lib.rs`, and `src/throughput.rs`, each translating cleanly and failing in its exact target Lean module (`CtDesc`, `DomainMode`, or `TreeAlgebra`).
+
 ## Run on a fresh checkout
 
 ### One-command runner (recommended for users and CI)
@@ -83,9 +92,9 @@ The checker extracts `hash_serial_on` and its actual trait dictionary. Besides `
 Normal users and GitHub Actions CI (`Rust-to-C2SP Lean 4 API proofs` in `.github/workflows/ci.yml`) run the same hash-pinned script, which verifies and caches the exact pinned Rust nightly, Lean `4.36.0`, Aeneas/Charon, Mathlib prelude, and clean Cargo cache under `~/.cache/blake3-servil-api-verify`:
 
 ```sh
-python3 tools/verify/api/run.py                     # AArch64 (39) + x86-64 Linux (53) + streaming/XOF (35) + hasher (21) = 148, dev + release
+python3 tools/verify/api/run.py                     # AArch64 (39) + x86-64 Linux (53) + streaming/XOF (35) + hasher (21) + extra (27) = 175, dev + release
 python3 tools/verify/api/run.py --suite all-targets # also check x86_64-apple-darwin (53 + 35)
-python3 tools/verify/api/run.py --controls          # also run all 55 planted semantic fault controls
+python3 tools/verify/api/run.py --controls          # also run all 65 planted semantic fault controls
 ```
 
 ### Manual driver invocation (bring your own toolchain)
