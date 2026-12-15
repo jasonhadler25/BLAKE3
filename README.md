@@ -45,7 +45,11 @@ by line or audited it. You would be among its first users.
 
 Its checks go further than most:
 
-- Assembly kernels are checked against BLAKE3's specification with **symbolic proofs**.
+- Assembly kernels are checked against BLAKE3's specification with **symbolic Z3 proofs**,
+  and core Rust tree, dispatch, CPUID/XCR0 feature-lattice, and pure-Rust scalar
+  compression code is checked against the C2SP BLAKE3 Lean 4 specification via
+  **Charon/Aeneas Lean 4 source proofs** (`dev` + `release`, replayed by `leanchecker`
+  in CI and runnable locally in one command: `python3 tools/verify/api/run.py`).
   [QUALITY.md](QUALITY.md) explains the proof coverage and its scope.
 - **Causal Testing and planted-fault controls:** every landing verifies red→green
   test causality (`cargo-causal`) alongside cross-family AI semantic

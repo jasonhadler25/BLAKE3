@@ -60,6 +60,18 @@ The checker extracts `hash_serial_on` and its actual trait dictionary. Besides `
 
 ## Run on a fresh checkout
 
+### One-command runner (recommended for users and CI)
+
+Normal users and GitHub Actions CI (`Rust-to-C2SP Lean 4 API proofs` in `.github/workflows/ci.yml`) run the same hash-pinned script, which verifies and caches the exact pinned Rust nightly, Lean `4.36.0`, Aeneas/Charon, Mathlib prelude, and clean Cargo cache under `~/.cache/blake3-servil-api-verify`:
+
+```sh
+python3 tools/verify/api/run.py                     # AArch64 (39) + x86-64 Linux (53), dev + release
+python3 tools/verify/api/run.py --suite all-targets # also check x86_64-apple-darwin (53)
+python3 tools/verify/api/run.py --controls          # also run all 31 planted semantic fault controls
+```
+
+### Manual driver invocation (bring your own toolchain)
+
 Supported host configurations: macOS (`otool`, `DYLD_LIBRARY_PATH`) and Linux (`ldd`, `LD_LIBRARY_PATH`), with CPython 3.11+, GNU `timeout` with `-k`, Rustup `nightly-2026-11-25` (rustc `739adecd4`, `rustc-dev`, `rust-src`, `llvm-tools`, plus the target's `rust-std`), Cargo cache populated for `tools/release/Cargo.lock`. No Cargo profile, flags, config or compiler overrides. If needed, use a separate populated `CARGO_HOME` with no config files and run in a directory with no parent Cargo config. Use Aeneas `nightly-2026.12.12-b89ab1e` and bundled Charon 0.1.341, including the built `backends/lean` and `.lake/packages` at its manifest revisions. Use the Lean 4.36.0 release (`611c117bf`) with `leanexport` and `leanchecker`. These tools are isolated from the repository's other Lean pins. Do not update those pins.
 
 ```sh
