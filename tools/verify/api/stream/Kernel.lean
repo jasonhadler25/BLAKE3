@@ -305,6 +305,14 @@ theorem sub_usize (a b : Usize) (h : b.val ≤ a.val) :
     a - b = ok (word (a.val - b.val)) ∧ Usize.wrapping_sub a b = word (a.val - b.val) ∧
       Std.lift (word (a.val - b.val) : Usize) = ok (word (a.val - b.val)) :=
   ⟨(sub_exact a b h).1, (sub_exact a b h).2, rfl⟩
+theorem sub_u32 (a b : U32) (h : b.val ≤ a.val) :
+    a - b = ok (word (a.val - b.val)) ∧ U32.wrapping_sub a b = word (a.val - b.val) ∧
+      Std.lift (word (a.val - b.val) : U32) = ok (word (a.val - b.val)) :=
+  ⟨(sub_exact a b h).1, (sub_exact a b h).2, rfl⟩
+theorem mul_u8 (a b : U8) (h : a.val * b.val < 2^UScalarTy.U8.numBits) :
+    a * b = ok (word (a.val * b.val)) ∧ U8.wrapping_mul a b = word (a.val * b.val) ∧
+      Std.lift (word (a.val * b.val) : U8) = ok (word (a.val * b.val)) :=
+  ⟨(mul_exact a b h).1, (mul_exact a b h).2, rfl⟩
 theorem mul_u64 (a b : U64) (h : a.val * b.val < 2^UScalarTy.U64.numBits) :
     a * b = ok (word (a.val * b.val)) ∧ U64.wrapping_mul a b = word (a.val * b.val) ∧
       Std.lift (word (a.val * b.val) : U64) = ok (word (a.val * b.val)) :=

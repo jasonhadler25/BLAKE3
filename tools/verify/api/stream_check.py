@@ -44,6 +44,10 @@ ROOTS = [
     'hasher::ChunkState::start_flag',
     'hasher::ChunkState::update',
     'hasher::ChunkState::output',
+    'hasher::ChunkState::saturate_count',
+    'hasher::ones',
+    'hasher::subtree_len',
+    'hasher::parent_output',
     'hasher::Output::chaining_value',
     'hasher::Output::root_bytes',
     'hasher::Output::root_hash',
@@ -71,13 +75,15 @@ MODELS = {
     'Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from',
     'core.num.error.TryFromIntError.Insts.CoreFmtDebug.fmt',
     'core.ops.range.RangeInclusive.contains',
+    'core.num.U64.wrapping_neg',
+    'core.num.U64.count_ones',
 }
 
-STREAM_OWN = {'Api/Block', 'Api/FunsExternal', 'Kernel', 'Chunk', 'Xof', 'Claims'}
+STREAM_OWN = {'Api/Block', 'Api/FunsExternal', 'Kernel', 'Chunk', 'Xof', 'Extra', 'Claims'}
 X86_SHARED = {'ScalarCompress'}
 MODULES = (
     'Api/TypesExternal Api/Types Api/Block Api/FunsExternal Api/Funs Signatures '
-    'Blake3 Theorems Checked Split Walk/Cut Walk/Chunks Walk/Codec Window Bytes ScalarCompress Kernel Chunk Xof Claims'
+    'Blake3 Theorems Checked Split Walk/Cut Walk/Chunks Walk/Codec Window Bytes ScalarCompress Kernel Chunk Xof Extra Claims'
 ).split()
 
 NATIVE = 'not run here; run prove_x86.py, prove_output.py, prove_output8.py separately'
@@ -109,8 +115,16 @@ CLAIMS = {
     'Stream.Xof.fill_past_end_refused': [],
     'Stream.Xof.fill_spec': ['C_xof'],
     'Stream.Xof.streaming_split_invariant': ['C_xof'],
+    'Stream.Extra.ones_spec': [],
+    'Stream.Extra.subtree_len_spec': [],
+    'Stream.Extra.saturate_count_spec': [],
+    'Stream.Extra.saturate_count_assert': [],
+    'Stream.Extra.parent_output_spec': [],
+    'Stream.Extra.parent_output_chaining_value': ['C1'],
+    'Stream.Extra.parent_output_root_bytes': ['C1'],
+    'Stream.Extra.parent_output_xof_spec': ['C_xof'],
 }
-REQUIRED = ['Blake3.' + n for n in ('BLAKE3_COMPRESS', 'blake3', 'chunkNode', 'output', 'wordsLE', 'bytesLE')]
+REQUIRED = ['Blake3.' + n for n in ('BLAKE3_COMPRESS', 'blake3', 'chunkNode', 'parentNode', 'output', 'wordsLE', 'bytesLE')]
 
 
 def digest(path):

@@ -1,5 +1,6 @@
 import Chunk
 import Xof
+import Extra
 import Split
 
 #print axioms Split.left_len
@@ -29,3 +30,11 @@ import Split
 #print axioms Stream.Xof.fill_past_end_refused
 #print axioms Stream.Xof.fill_spec
 #print axioms Stream.Xof.streaming_split_invariant
+#print axioms Stream.Extra.ones_spec
+#print axioms Stream.Extra.subtree_len_spec
+#print axioms Stream.Extra.saturate_count_spec
+#print axioms Stream.Extra.saturate_count_assert
+#print axioms Stream.Extra.parent_output_spec
+#print axioms Stream.Extra.parent_output_chaining_value
+#print axioms Stream.Extra.parent_output_root_bytes
+#print axioms Stream.Extra.parent_output_xof_spec

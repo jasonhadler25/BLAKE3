@@ -4,9 +4,9 @@
 Used identically by normal users and GitHub Actions CI so formal verification
 stays automated, reproducible, and free of maintainer-only setup steps:
 
-    python3 tools/verify/api/run.py                 # AArch64 (39) + x86-64 Linux (53) + streaming/XOF (27)
-    python3 tools/verify/api/run.py --suite all-targets  # also x86-64 macOS (53 + 27)
-    python3 tools/verify/api/run.py --controls      # run all 41 planted semantic Rust fault controls
+    python3 tools/verify/api/run.py                 # AArch64 (39) + x86-64 Linux (53) + streaming/XOF (35)
+    python3 tools/verify/api/run.py --suite all-targets  # also x86-64 macOS (53 + 35)
+    python3 tools/verify/api/run.py --controls      # run all 45 planted semantic Rust fault controls
     python3 tools/verify/api/run.py --bootstrap-only
 
 Downloads are verified by SHA-256 before extraction into `--toolchain-dir`
@@ -458,7 +458,7 @@ def main(argv: list[str] | None = None) -> int:
         default=min(2, os.cpu_count() or 1),
         help="parallel workers for proof suites / controls",
     )
-    parser.add_argument("--controls", action="store_true", help="also run all 41 planted semantic fault controls")
+    parser.add_argument("--controls", action="store_true", help="also run all 45 planted semantic fault controls")
     parser.add_argument("--bootstrap-only", action="store_true", help="only provision and verify the pinned toolchain")
     args = parser.parse_args(argv)
 

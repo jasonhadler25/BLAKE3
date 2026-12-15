@@ -44,6 +44,18 @@ CASES = [
     ('le_bytes_be', 'hasher.rs',
      'bytes.copy_from_slice(&word.to_le_bytes());',
      'bytes.copy_from_slice(&word.to_be_bytes());', 'dev', 'Kernel'),
+    ('subtree_len_shift_off1', 'hasher.rs',
+     'let len = 1usize << (usize::BITS - 1 - remaining.leading_zeros());',
+     'let len = 1usize << (usize::BITS - 2 - remaining.leading_zeros());', 'dev', 'Extra'),
+    ('subtree_len_wrong_lowbit_op', 'hasher.rs',
+     'usize::try_from((len as u64).min(so_far & so_far.wrapping_neg())).expect("bounded by len: usize")',
+     'usize::try_from((len as u64).min(so_far | so_far.wrapping_neg())).expect("bounded by len: usize")', 'dev', 'Extra'),
+    ('parent_output_swap_children', 'hasher.rs',
+     '    block[..32].copy_from_slice(left);\n    block[32..].copy_from_slice(right);',
+     '    block[..32].copy_from_slice(right);\n    block[32..].copy_from_slice(left);', 'dev', 'Extra'),
+    ('saturate_count_short', 'hasher.rs',
+     '        self.buf_len = MAX_BUF_LEN;',
+     '        self.buf_len = MAX_BUF_LEN - 1;', 'dev', 'Extra'),
 ]
 
 

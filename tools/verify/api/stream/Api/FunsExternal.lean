@@ -17,4 +17,14 @@ def core.ops.range.RangeInclusive.contains {I T : Type _}
   if r.exhausted then ok false else
     let first ← lo.le r.start x
     if first then hi.le x r.«end» else ok false
+
+def core.num.U64.wrapping_neg (x : U64) : Result U64 :=
+  ok ⟨-x.bv⟩
+
+def core.num.U64.count_ones (x : U64) : Result U32 :=
+  ok (UScalar.ofNatCore ((List.range 64).countP fun i => x.bv.getLsbD i) (by
+    have h := List.countP_le_length (p := fun i => x.bv.getLsbD i) (l := List.range 64)
+    rw [List.length_range] at h
+    rw [UScalarTy.U32_numBits_eq]
+    omega))
 end actual_api

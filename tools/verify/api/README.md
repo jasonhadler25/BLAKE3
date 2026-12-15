@@ -58,13 +58,14 @@ The checker extracts `hash_serial_on` and its actual trait dictionary. Besides `
 * **Universal CPUID/XCR0 feature-licensing lattice.** [x86/Features.lean](x86/Features.lean) proves `os_saves_avx`, `cpuid_has_leaf`, `wide_cpu`, `family`, `features_of`, `features_of_lattice_sound`, and `x86_platform` symbolically over **all `2^{129}` possible `CpuWords`**, establishing `WIDE → AVX512 → AVX2 → SSE41`, mandatory `READ`, and full OS `XCR0` register-save checks (`YMM` bits 1–2 for AVX2; opmask + `ZMM` bits 5–7 for AVX-512) before licensing SIMD kernels.
 * **Shared tree-geometry helpers.** [x86/Helpers.lean](x86/Helpers.lean) proves `tree::left_chunks` equals `Blake3.leftCount` for every representable `n ≥ 2` (and refuses `n < 2`), and proves `throughput::level_of` returns `k` if and only if `len = 1024 * 2^k` (`k ≤ 53`) and refuses all other `u64` inputs.
 
-## Streaming `ChunkState`, `Output`, and seekable XOF `OutputReader` checks
+## Streaming `ChunkState`, `Output`, Merkle helpers, and seekable XOF `OutputReader` checks
 
-[stream_check.py](stream_check.py) runs the same offline dual-profile (`dev` and `release`) Charon/Aeneas/Lean 4.36.0 pipeline on the unmodified streaming chunk and seekable XOF source (`src/hasher.rs`, `src/lib.rs`, `src/platform.rs`) for `x86_64-unknown-linux-gnu` and `x86_64-apple-darwin`, checking **27** source statements per profile:
+[stream_check.py](stream_check.py) runs the same offline dual-profile (`dev` and `release`) Charon/Aeneas/Lean 4.36.0 pipeline on the unmodified streaming chunk, Merkle-geometry, parent-node, and seekable XOF source (`src/hasher.rs`, `src/lib.rs`, `src/platform.rs`) for `x86_64-unknown-linux-gnu` and `x86_64-apple-darwin`, checking **35** source statements per profile:
 
 * **Streaming `ChunkState` and `Output` ([stream/Chunk.lean](stream/Chunk.lean)).** Under `C1` only (and reusing the pure-Rust Zen-5 scalar proof `X86Scalar.compress_eq` for `<= 32`-byte blocks), proves `ChunkState::new`, `count`, `start_flag`, `Platform::compress_blocks`, `ChunkState::update` (every branch: partial buffer fill, full-block flush with zero-tail restoration, multi-block `compress_blocks`, trailing buffer fill, and fail-closed overflow refusal above `1024` bytes in both `dev` and `release`), `ChunkState::output` equal to C2SP `Blake3.chunkNode`, `Output::chaining_value`, `Output::root_bytes`, and arbitrary-split multi-call streaming invariance (`Chunk.streaming_split_invariant`).
 * **Seekable XOF `OutputReader` and past-`2^64-1` refusal ([stream/Xof.lean](stream/Xof.lean)).** Under `C_xof` (`compress_xof` and `xof_many`, backed separately by `prove_output.py` and `prove_output8.py`), proves `Output::root_output_block`, `OutputReader::{new, position, remaining, set_position, fill_one_block, fill}`, block-cache coherence (`ValidReader`: `cache_valid` holds only strictly mid-block, `set_position` and block-boundary completion invalidate the cache), fail-closed refusal of reads past byte `2^64 - 1` in both `dev` and `release` (`Xof.fill_past_end_refused`), and arbitrary-split multi-call streaming XOF equivalence (`Xof.streaming_split_invariant`) against C2SP `Blake3.output`.
-* **Planted semantic fault controls ([stream_controls.py](stream_controls.py)).** Ten planted Rust faults — including release-only past-`2^64-1` XOF guard removal, release-only chunk overflow guard removal, stale `OutputReader` cache on seek or block boundary, missing `ROOT`/`CHUNK_START`/`CHUNK_END` flags, omitted zero-tail buffer clear on flush, and big-endian `le_bytes` — each translate cleanly and fail in their exact target Lean module (`Xof`, `Chunk`, or `Kernel`).
+* **Merkle subtree alignment, overflow saturation, and parent-node XOF composition ([stream/Extra.lean](stream/Extra.lean)).** Proves `hasher::ones` (exact 64-bit popcount `≤ 64`), `hasher::subtree_len` (for every `counter < 2^54` and `1024 < remaining`, overflow-free execution returning the strictly largest power-of-two chunk subtree `1024 * 2^k ≤ remaining` with `2^k ∣ counter`), `ChunkState::saturate_count` and its compile-time byte-count assertion (`(2^54 - 1) * 1024 + 15 * 64 + 63 = 2^64 - 1`), and `hasher::parent_output` equal to C2SP `Blake3.parentNode` — composed end-to-end with `Output::chaining_value`, `Output::root_bytes`, and seekable `OutputReader::new → set_position → fill`.
+* **Planted semantic fault controls ([stream_controls.py](stream_controls.py)).** Fourteen planted Rust faults — including release-only past-`2^64-1` XOF guard removal, release-only chunk overflow guard removal, stale `OutputReader` cache on seek or block boundary, missing `ROOT`/`CHUNK_START`/`CHUNK_END` flags, omitted zero-tail buffer clear on flush, big-endian `le_bytes`, off-by-one shift or omitted low-bit mask in `subtree_len`, swapped children in `parent_output`, and short `saturate_count` — each translate cleanly and fail in their exact target Lean module (`Xof`, `Chunk`, `Kernel`, or `Extra`).
 
 ## Run on a fresh checkout
 
@@ -73,9 +74,9 @@ The checker extracts `hash_serial_on` and its actual trait dictionary. Besides `
 Normal users and GitHub Actions CI (`Rust-to-C2SP Lean 4 API proofs` in `.github/workflows/ci.yml`) run the same hash-pinned script, which verifies and caches the exact pinned Rust nightly, Lean `4.36.0`, Aeneas/Charon, Mathlib prelude, and clean Cargo cache under `~/.cache/blake3-servil-api-verify`:
 
 ```sh
-python3 tools/verify/api/run.py                     # AArch64 (39) + x86-64 Linux (53) + streaming/XOF (27), dev + release
-python3 tools/verify/api/run.py --suite all-targets # also check x86_64-apple-darwin (53 + 27)
-python3 tools/verify/api/run.py --controls          # also run all 41 planted semantic fault controls
+python3 tools/verify/api/run.py                     # AArch64 (39) + x86-64 Linux (53) + streaming/XOF (35), dev + release
+python3 tools/verify/api/run.py --suite all-targets # also check x86_64-apple-darwin (53 + 35)
+python3 tools/verify/api/run.py --controls          # also run all 45 planted semantic fault controls
 ```
 
 ### Manual driver invocation (bring your own toolchain)
@@ -95,7 +96,7 @@ python3 -I -B tools/verify/api/controls.py "$HOME/tmp/controls-aarch64"
 python3 -I -B tools/verify/api/x86_check.py "$HOME/tmp/check-x86-linux" x86_64-unknown-linux-gnu
 python3 -I -B tools/verify/api/x86_check.py "$HOME/tmp/check-x86-macos" x86_64-apple-darwin
 python3 -I -B tools/verify/api/x86_controls.py "$HOME/tmp/controls-x86"
-# Streaming ChunkState, Output, and seekable XOF OutputReader (27 statements each, 10 fault controls):
+# Streaming ChunkState, Output, Merkle helpers, and seekable XOF OutputReader (35 statements each, 14 fault controls):
 python3 -I -B tools/verify/api/stream_check.py "$HOME/tmp/check-stream-linux" x86_64-unknown-linux-gnu
 python3 -I -B tools/verify/api/stream_check.py "$HOME/tmp/check-stream-macos" x86_64-apple-darwin
 python3 -I -B tools/verify/api/stream_controls.py "$HOME/tmp/controls-stream"
