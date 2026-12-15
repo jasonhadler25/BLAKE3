@@ -58,6 +58,14 @@ The checker extracts `hash_serial_on` and its actual trait dictionary. Besides `
 * **Universal CPUID/XCR0 feature-licensing lattice.** [x86/Features.lean](x86/Features.lean) proves `os_saves_avx`, `cpuid_has_leaf`, `wide_cpu`, `family`, `features_of`, `features_of_lattice_sound`, and `x86_platform` symbolically over **all `2^{129}` possible `CpuWords`**, establishing `WIDE → AVX512 → AVX2 → SSE41`, mandatory `READ`, and full OS `XCR0` register-save checks (`YMM` bits 1–2 for AVX2; opmask + `ZMM` bits 5–7 for AVX-512) before licensing SIMD kernels.
 * **Shared tree-geometry helpers.** [x86/Helpers.lean](x86/Helpers.lean) proves `tree::left_chunks` equals `Blake3.leftCount` for every representable `n ≥ 2` (and refuses `n < 2`), and proves `throughput::level_of` returns `k` if and only if `len = 1024 * 2^k` (`k ≤ 53`) and refuses all other `u64` inputs.
 
+## Streaming `ChunkState`, `Output`, and seekable XOF `OutputReader` checks
+
+[stream_check.py](stream_check.py) runs the same offline dual-profile (`dev` and `release`) Charon/Aeneas/Lean 4.36.0 pipeline on the unmodified streaming chunk and seekable XOF source (`src/hasher.rs`, `src/lib.rs`, `src/platform.rs`) for `x86_64-unknown-linux-gnu` and `x86_64-apple-darwin`, checking **27** source statements per profile:
+
+* **Streaming `ChunkState` and `Output` ([stream/Chunk.lean](stream/Chunk.lean)).** Under `C1` only (and reusing the pure-Rust Zen-5 scalar proof `X86Scalar.compress_eq` for `<= 32`-byte blocks), proves `ChunkState::new`, `count`, `start_flag`, `Platform::compress_blocks`, `ChunkState::update` (every branch: partial buffer fill, full-block flush with zero-tail restoration, multi-block `compress_blocks`, trailing buffer fill, and fail-closed overflow refusal above `1024` bytes in both `dev` and `release`), `ChunkState::output` equal to C2SP `Blake3.chunkNode`, `Output::chaining_value`, `Output::root_bytes`, and arbitrary-split multi-call streaming invariance (`Chunk.streaming_split_invariant`).
+* **Seekable XOF `OutputReader` and past-`2^64-1` refusal ([stream/Xof.lean](stream/Xof.lean)).** Under `C_xof` (`compress_xof` and `xof_many`, backed separately by `prove_output.py` and `prove_output8.py`), proves `Output::root_output_block`, `OutputReader::{new, position, remaining, set_position, fill_one_block, fill}`, block-cache coherence (`ValidReader`: `cache_valid` holds only strictly mid-block, `set_position` and block-boundary completion invalidate the cache), fail-closed refusal of reads past byte `2^64 - 1` in both `dev` and `release` (`Xof.fill_past_end_refused`), and arbitrary-split multi-call streaming XOF equivalence (`Xof.streaming_split_invariant`) against C2SP `Blake3.output`.
+* **Planted semantic fault controls ([stream_controls.py](stream_controls.py)).** Ten planted Rust faults — including release-only past-`2^64-1` XOF guard removal, release-only chunk overflow guard removal, stale `OutputReader` cache on seek or block boundary, missing `ROOT`/`CHUNK_START`/`CHUNK_END` flags, omitted zero-tail buffer clear on flush, and big-endian `le_bytes` — each translate cleanly and fail in their exact target Lean module (`Xof`, `Chunk`, or `Kernel`).
+
 ## Run on a fresh checkout
 
 ### One-command runner (recommended for users and CI)
@@ -65,9 +73,9 @@ The checker extracts `hash_serial_on` and its actual trait dictionary. Besides `
 Normal users and GitHub Actions CI (`Rust-to-C2SP Lean 4 API proofs` in `.github/workflows/ci.yml`) run the same hash-pinned script, which verifies and caches the exact pinned Rust nightly, Lean `4.36.0`, Aeneas/Charon, Mathlib prelude, and clean Cargo cache under `~/.cache/blake3-servil-api-verify`:
 
 ```sh
-python3 tools/verify/api/run.py                     # AArch64 (39) + x86-64 Linux (53), dev + release
-python3 tools/verify/api/run.py --suite all-targets # also check x86_64-apple-darwin (53)
-python3 tools/verify/api/run.py --controls          # also run all 31 planted semantic fault controls
+python3 tools/verify/api/run.py                     # AArch64 (39) + x86-64 Linux (53) + streaming/XOF (27), dev + release
+python3 tools/verify/api/run.py --suite all-targets # also check x86_64-apple-darwin (53 + 27)
+python3 tools/verify/api/run.py --controls          # also run all 41 planted semantic fault controls
 ```
 
 ### Manual driver invocation (bring your own toolchain)
@@ -87,6 +95,10 @@ python3 -I -B tools/verify/api/controls.py "$HOME/tmp/controls-aarch64"
 python3 -I -B tools/verify/api/x86_check.py "$HOME/tmp/check-x86-linux" x86_64-unknown-linux-gnu
 python3 -I -B tools/verify/api/x86_check.py "$HOME/tmp/check-x86-macos" x86_64-apple-darwin
 python3 -I -B tools/verify/api/x86_controls.py "$HOME/tmp/controls-x86"
+# Streaming ChunkState, Output, and seekable XOF OutputReader (27 statements each, 10 fault controls):
+python3 -I -B tools/verify/api/stream_check.py "$HOME/tmp/check-stream-linux" x86_64-unknown-linux-gnu
+python3 -I -B tools/verify/api/stream_check.py "$HOME/tmp/check-stream-macos" x86_64-apple-darwin
+python3 -I -B tools/verify/api/stream_controls.py "$HOME/tmp/controls-stream"
 ```
 
 Each command requires a new output directory outside the checkout. The driver builds two clean copies offline using the release lock. It checks development (overflow and UB checks on) and release (off) **independently**. Rust contract checks are off in both. Each proof uses the actual operators it gets. The driver then checks the arithmetic lowering differences without depending on local variable names. `passed.json` is written only after both successes. It records the target, both proof digests, theorem/definition inventories and external correctness hypotheses by claim. These labels are a review aid, not a derivation of assumptions. Read the precise statements for input conditions. The driver does not run the native proofs. Each profile has a `checked.json` with source, compiler and proof fingerprints, `raw/` for LLBC and the original translation, `gen/` for Lean inputs, logs and a `proof.ndjson` kernel export. No template is compiled as axioms.
