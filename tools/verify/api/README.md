@@ -67,6 +67,15 @@ The checker extracts `hash_serial_on` and its actual trait dictionary. Besides `
 * **Merkle subtree alignment, overflow saturation, and parent-node XOF composition ([stream/Extra.lean](stream/Extra.lean)).** Proves `hasher::ones` (exact 64-bit popcount `≤ 64`), `hasher::subtree_len` (for every `counter < 2^54` and `1024 < remaining`, overflow-free execution returning the strictly largest power-of-two chunk subtree `1024 * 2^k ≤ remaining` with `2^k ∣ counter`), `ChunkState::saturate_count` and its compile-time byte-count assertion (`(2^54 - 1) * 1024 + 15 * 64 + 63 = 2^64 - 1`), and `hasher::parent_output` equal to C2SP `Blake3.parentNode` — composed end-to-end with `Output::chaining_value`, `Output::root_bytes`, and seekable `OutputReader::new → set_position → fill`.
 * **Planted semantic fault controls ([stream_controls.py](stream_controls.py)).** Fourteen planted Rust faults — including release-only past-`2^64-1` XOF guard removal, release-only chunk overflow guard removal, stale `OutputReader` cache on seek or block boundary, missing `ROOT`/`CHUNK_START`/`CHUNK_END` flags, omitted zero-tail buffer clear on flush, big-endian `le_bytes`, off-by-one shift or omitted low-bit mask in `subtree_len`, swapped children in `parent_output`, and short `saturate_count` — each translate cleanly and fail in their exact target Lean module (`Xof`, `Chunk`, `Kernel`, or `Extra`).
 
+## Incremental `Hasher` state machine, `hasher::{push, fill}`, `Hash`, and `convenience::hash` checks
+
+[hasher_check.py](hasher_check.py) runs the same offline dual-profile (`dev` and `release`) Charon/Aeneas/Lean 4.36.0 pipeline on the unmodified incremental `Hasher` state machine, lazy Merkle stack promotion, and public `Hash`/`convenience::hash` entry points (`src/incremental.rs`, `src/hasher.rs`, `src/lib.rs`, `src/convenience.rs`), checking **21** additional source statements per profile:
+
+* **1-byte `HasherState` / `HintCode` bijection and poison/re-entry guards ([hasher/State.lean](hasher/State.lean)).** Proves `HintCode::from_hint` exact page-quantized encoding and saturation at `253` (`1 MiB`), `HasherState::{encode, decode}` exact left-inverse bijection on all reachable states (`Ready 0..=253`, `Finishing = 254`, `Poisoned = 255`, formally making `(Finishing|Poisoned) + hint` unrepresentable), `incremental::check_input_room` exact `2^64 - 1` message-length domain guard (`ok ()` iff `count + incoming < 2^64`, `fail .panic` otherwise), `Hasher::mark_finishing` `#465` poison fail-stop and `finalize_each` duplicate-hasher detection, `Hasher::clear_finishing`, `Domain::is_plain`, exact overflow-free `HasherCore::count` and `Hasher::count`, and `Hasher::is_plain_single_chunk_staged`.
+* **Public `Hash` and `convenience::hash` ([hasher/HashApi.lean](hasher/HashApi.lean)).** Proves `Hash::{as_bytes, from_bytes}` roundtrip bijection, `Hash::from_slice` exact 32-byte acceptance/rejection, and `convenience::hash` dispatch with `Blake3.IV` and `flags = 0` against C2SP `Blake3.hash`.
+* **Lazy Merkle stack push & chunk-boundary rollover ([hasher/StackFill.lean](hasher/StackFill.lean)).** Proves `hasher::push` exact binary-counter merge (`popcount(counter - initial)`) + CV push, and `hasher::fill` across all three regimes (empty chunk no-op, partial-chunk accumulation with empty remainder and untouched stack, and full-chunk rollover computing `Output::chaining_value`, pushing onto `CvStack`, initializing `ChunkState::new key (counter + 1) flags platform`, and returning the exact unconsumed tail).
+* **Planted semantic fault controls ([hasher_controls.py](hasher_controls.py)).** Ten planted Rust faults across `src/convenience.rs`, `src/incremental.rs`, `src/lib.rs`, and `src/hasher.rs` (wrong flags in `convenience::hash`, wrong `HintCode` threshold or saturation, `Finishing` tag collision, off-by-one `check_input_room`, inverted `mark_finishing` or `Domain::is_plain`, strict `<` single-chunk staged bound, wrong `push` merge target, and skipped counter increment in `fill`), each translating cleanly and failing in its exact target Lean module (`HashApi`, `State`, or `StackFill`).
+
 ## Run on a fresh checkout
 
 ### One-command runner (recommended for users and CI)
@@ -74,9 +83,9 @@ The checker extracts `hash_serial_on` and its actual trait dictionary. Besides `
 Normal users and GitHub Actions CI (`Rust-to-C2SP Lean 4 API proofs` in `.github/workflows/ci.yml`) run the same hash-pinned script, which verifies and caches the exact pinned Rust nightly, Lean `4.36.0`, Aeneas/Charon, Mathlib prelude, and clean Cargo cache under `~/.cache/blake3-servil-api-verify`:
 
 ```sh
-python3 tools/verify/api/run.py                     # AArch64 (39) + x86-64 Linux (53) + streaming/XOF (35), dev + release
+python3 tools/verify/api/run.py                     # AArch64 (39) + x86-64 Linux (53) + streaming/XOF (35) + hasher (21) = 148, dev + release
 python3 tools/verify/api/run.py --suite all-targets # also check x86_64-apple-darwin (53 + 35)
-python3 tools/verify/api/run.py --controls          # also run all 45 planted semantic fault controls
+python3 tools/verify/api/run.py --controls          # also run all 55 planted semantic fault controls
 ```
 
 ### Manual driver invocation (bring your own toolchain)

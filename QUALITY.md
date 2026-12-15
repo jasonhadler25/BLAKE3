@@ -62,8 +62,8 @@ Linux (`x86_64`, `aarch64`) and Apple Silicon macOS (requires `rustup`, `python3
 `~/.cache/blake3-servil-api-verify`):
 
 ```sh
-python3 tools/verify/api/run.py             # AArch64 (39) + x86-64 Linux (53) + streaming/XOF (35), dev + release
-python3 tools/verify/api/run.py --controls  # also run all 45 planted semantic fault controls
+python3 tools/verify/api/run.py             # AArch64 (39) + x86-64 Linux (53) + streaming/XOF (35) + hasher (21), dev + release
+python3 tools/verify/api/run.py --controls  # also run all 55 planted semantic fault controls
 ```
 
 The [quality manual](docs/quality-manual.md) gives commands for the Z3 assembly

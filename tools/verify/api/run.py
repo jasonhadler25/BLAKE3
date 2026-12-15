@@ -4,9 +4,9 @@
 Used identically by normal users and GitHub Actions CI so formal verification
 stays automated, reproducible, and free of maintainer-only setup steps:
 
-    python3 tools/verify/api/run.py                 # AArch64 (39) + x86-64 Linux (53) + streaming/XOF (35)
+    python3 tools/verify/api/run.py                 # AArch64 (39) + x86-64 Linux (53) + streaming/XOF (35) + hasher (21)
     python3 tools/verify/api/run.py --suite all-targets  # also x86-64 macOS (53 + 35)
-    python3 tools/verify/api/run.py --controls      # run all 45 planted semantic Rust fault controls
+    python3 tools/verify/api/run.py --controls      # run all 55 planted semantic Rust fault controls
     python3 tools/verify/api/run.py --bootstrap-only
 
 Downloads are verified by SHA-256 before extraction into `--toolchain-dir`
@@ -79,6 +79,7 @@ SUITES: dict[str, tuple[str, ...]] = {
     "x86-macos": ("x86_check.py", "x86_64-apple-darwin"),
     "stream-x86": ("stream_check.py", "x86_64-unknown-linux-gnu"),
     "stream-x86-macos": ("stream_check.py", "x86_64-apple-darwin"),
+    "hasher": ("hasher_check.py",),
 }
 
 ENV_STRIP_EXACT = frozenset({
@@ -374,9 +375,9 @@ def ensure_cargo_cache(cargo_home: Path) -> None:
 
 def resolve_suites(choice: str) -> list[str]:
     if choice == "all":
-        return ["aarch64", "x86-linux", "stream-x86"]
+        return ["aarch64", "x86-linux", "stream-x86", "hasher"]
     if choice == "all-targets":
-        return ["aarch64", "x86-linux", "x86-macos", "stream-x86", "stream-x86-macos"]
+        return ["aarch64", "x86-linux", "x86-macos", "stream-x86", "stream-x86-macos", "hasher"]
     return [choice]
 
 
@@ -400,6 +401,7 @@ def run_suite(name: str, out_dir: Path, env: dict[str, str]) -> tuple[str, float
 def run_controls(out_dir: Path, env: dict[str, str], jobs: int) -> None:
     sys.path.insert(0, str(API))
     import controls as aarch64_controls
+    import hasher_controls
     import stream_controls
     import x86_controls
 
@@ -410,9 +412,12 @@ def run_controls(out_dir: Path, env: dict[str, str], jobs: int) -> None:
         tasks.append((f"x86/{case[0]}", x86_controls.reject, out_dir / "controls-x86" / case[0], case))
     for case in stream_controls.CASES:
         tasks.append((f"stream/{case[0]}", stream_controls.reject, out_dir / "controls-stream" / case[0], case))
+    for case in hasher_controls.CASES:
+        tasks.append((f"hasher/{case[0]}", hasher_controls.reject, out_dir / "controls-hasher" / case[0], case))
     (out_dir / "controls-aarch64").mkdir(parents=True, exist_ok=True)
     (out_dir / "controls-x86").mkdir(parents=True, exist_ok=True)
     (out_dir / "controls-stream").mkdir(parents=True, exist_ok=True)
+    (out_dir / "controls-hasher").mkdir(parents=True, exist_ok=True)
 
     old_env = os.environ.copy()
     os.environ.clear()
@@ -458,7 +463,7 @@ def main(argv: list[str] | None = None) -> int:
         default=min(2, os.cpu_count() or 1),
         help="parallel workers for proof suites / controls",
     )
-    parser.add_argument("--controls", action="store_true", help="also run all 45 planted semantic fault controls")
+    parser.add_argument("--controls", action="store_true", help="also run all 55 planted semantic fault controls")
     parser.add_argument("--bootstrap-only", action="store_true", help="only provision and verify the pinned toolchain")
     args = parser.parse_args(argv)
 
