@@ -105,6 +105,23 @@ class ContextTests(unittest.TestCase):
                 certificate.require_paths(names, dict.fromkeys(bodies, 'def'), bodies, edges,
                                           {'entry': ('required',)}, code=True)
 
+    def test_only_the_arm_monitor_may_name_the_result_byte_conversion(self):
+        # `Launch.invoke` ends with `Walk.byte`. The exception is one root and
+        # one name: its body is searched, and no other root or `Walk` name passes.
+        def search(root, callee, inner):
+            names = {1: callee, 2: 'required', 3: inner}
+            bodies = {root: (0, 0), callee: (0, -5), 'required': (0, -1), inner: (0, -1)}
+            return certificate.require_paths(names, dict.fromkeys(bodies, 'def'), bodies, [-3, -4, -1],
+                                             {root: ('required',)}, code=True)
+        self.assertEqual(certificate.RESULT_BYTE, ('Launch.invoke', 'Walk.byte'))
+        self.assertEqual(search('Launch.invoke', 'Walk.byte', 'UInt8.ofBitVec'), 1)
+        for root, callee, inner, wrong in (('Launch.invoke', 'Walk.byte', 'Blake3.hash', 'Blake3.hash'),
+                                           ('Launch.invoke', 'Walk.bytes', 'UInt8.ofBitVec', 'Walk.bytes'),
+                                           ('Launch.invoke', 'Walk.digest', 'UInt8.ofBitVec', 'Walk.digest'),
+                                           ('actual_api.convenience.hash', 'Walk.byte', 'UInt8.ofBitVec', 'Walk.byte')):
+            with self.subTest(root=root, callee=callee, inner=inner), self.assertRaisesRegex(AssertionError, wrong):
+                search(root, callee, inner)
+
     def test_actual_code_is_not_just_in_the_same_export(self):
         # A theorem is allowed to talk about the spec and the reference
         # implementation. A captured Rust execution cannot call either.

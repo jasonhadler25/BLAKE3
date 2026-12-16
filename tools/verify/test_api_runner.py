@@ -45,7 +45,9 @@ class ApiRunnerTests(unittest.TestCase):
 
     def test_chunk_checks_run_on_each_selected_release_and_propagate_failures(self):
         with tempfile.TemporaryDirectory() as td, ExitStack() as stack:
-            root = Path(td)
+            # The driver resolves its output directory. macOS's default temporary
+            # directory is a symbolic link, so compare resolved paths.
+            root = Path(td).resolve()
             for name, value in (("host_key", ("Linux", "x86_64")), ("ensure_rust_toolchain", None),
                                 ("ensure_lean", root), ("ensure_aeneas", root), ("ensure_cargo_cache", None),
                                 ("ensure_gnu_timeout", None), ("run_suite", ("proof", 0, {"dev": "d", "release": "r"}))):

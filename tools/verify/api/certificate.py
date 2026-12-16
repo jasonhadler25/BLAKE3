@@ -112,6 +112,12 @@ X86_PATHS = {
 }
 
 
+# The Arm startup monitor returns its digest as specification bytes. This
+# conversion of one translated `U8` is the only model definition that an
+# execution may name, and only there. Its own body is still searched.
+RESULT_BYTE = ('Launch.invoke', 'Walk.byte')
+
+
 def require_paths(names, declarations, bodies, edges, paths, *, code):
     count = 0
     for root, targets in paths.items():
@@ -134,8 +140,8 @@ def require_paths(names, declarations, bodies, edges, paths, *, code):
                 # must reach its callees without following any theorem bodies.
                 if declarations.get(name) != 'def':
                     continue
-                assert not name.startswith(('Blake3.', 'Walk.', 'X86Chunk.', 'ChunkProgram.', 'ChunkKernel.',
-                                            'Stream.Chunk.')), (root, name)
+                assert (root, name) == RESULT_BYTE or not name.startswith(
+                    ('Blake3.', 'Walk.', 'X86Chunk.', 'ChunkProgram.', 'ChunkKernel.', 'Stream.Chunk.')), (root, name)
                 assert name not in ('Entry.output', 'Entry.domainOf', 'OneBlock.exampleHost'), (root, name)
                 if root == 'actual_api.throughput.TreeHasher.hash':
                     assert name not in CONTEXT, f'repeated hash calls key setup: {name}'

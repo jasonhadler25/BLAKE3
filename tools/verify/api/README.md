@@ -680,7 +680,9 @@ single-chunk caller, including the filter closure and both lower calls.
 Both proof graphs must reach the checked rows through the chunk contracts.
 The execution paths must reach translated
 definitions without following theorem bodies or calling the specification
-or witness machines. In particular a repeated `TreeHasher::hash` cannot
+or witness machines. The one exception is by name: Arm's startup monitor
+ends by converting each result byte with `Walk.byte`, whose own body is
+searched under the same rule. In particular a repeated `TreeHasher::hash` cannot
 reach context setup. This guards against drift; it does not establish the
 soundness of extraction.
 
