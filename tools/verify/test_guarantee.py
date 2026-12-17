@@ -72,11 +72,22 @@ class GuaranteeTests(unittest.TestCase):
         self.assertEqual(set(checked), {'ChunkKernel.Calls false'})
         self.assertEqual(set(assumed), {'Ready', 'HashAll.Available', 'C1', 'Walk.Batches', 'Serial.Prefetch'})
         # Without the machine-code check of this run the kernel premise is an assumption.
-        for ran in (set(), {'x86-chunk'}):
+        for ran in (set(),):
             checked, assumed = guarantee.classify(['ChunkKernel.Calls false'], 'aarch64', ran)
             self.assertEqual((checked, list(assumed)), ({}, ['ChunkKernel.Calls false']))
             self.assertIn('needs --arm-chunk', assumed['ChunkKernel.Calls false'])
-        self.assertEqual(set(guarantee.classify(['HashAll.Inputs'], 'x86', set())[1]), {'Ready', 'C1_x86', 'Backend.OpenRows'})
+        # x86-64 `Serial.Lower` abbreviates its own `HashAll.Inputs`. No Arm64 worker or SME2 turn.
+        for label in ('HashAll.Inputs', 'Serial.Lower'):
+            for ran in (set(), {'x86-chunk'}, {'arm-chunk', 'x86-chunk'}):
+                self.assertEqual(guarantee.classify([label], 'x86', ran),
+                                 ({}, {k: guarantee.PREMISES[k][1] for k in ('Ready', 'C1_x86', 'Backend.OpenRows')}))
+        # The other family's check discharges nothing, and its premises cannot appear.
+        self.assertEqual(guarantee.classify(['ChunkKernel.Calls false'], 'aarch64', {'x86-chunk'})[0], {})
+        self.assertEqual(guarantee.classify(['X86Chunk.Kernel'], 'x86', {'arm-chunk'})[0], {})
+        for family, label in (('x86', 'ChunkKernel.Calls false'), ('x86', 'HashAll.Available'), ('x86', 'C1'),
+                              ('aarch64', 'X86Chunk.Kernel'), ('aarch64', 'C1_x86'), ('aarch64', 'detected platform')):
+            with self.subTest(family=family, label=label), self.assertRaisesRegex(AssertionError, 'not a premise of the'):
+                guarantee.classify([label], family, {'arm-chunk', 'x86-chunk'})
         self.assertIn('HashAll.Pairs', guarantee.classify(['HashAll.Inputs'], 'aarch64', set())[1])
         with self.assertRaisesRegex(AssertionError, 'New.Premise'):
             guarantee.classify(['C1', 'New.Premise'], 'aarch64', set())
@@ -87,6 +98,11 @@ class GuaranteeTests(unittest.TestCase):
                 with self.subTest(family=family, claim=claim):
                     checked, assumed = guarantee.classify(premises, family, {'arm-chunk', 'x86-chunk'})
                     self.assertEqual(bool(premises), bool(checked or assumed))
+                    self.assertTrue(all(guarantee.ONLY.get(k, family) == family for k in (*checked, *assumed)))
+        self.assertLessEqual(guarantee.ONLY.keys(), guarantee.PREMISES.keys())
+        for label, entry in guarantee.PREMISES.items():
+            if isinstance(entry, dict):
+                self.assertEqual(set(entry), {'aarch64', 'x86'}, label)
         for label, entry in guarantee.PREMISES.items():
             for e in (entry.values() if isinstance(entry, dict) else [entry]):
                 self.assertIn(e[0], (guarantee.CHECKED, guarantee.BUNDLE, guarantee.ASSUMED), label)
@@ -107,9 +123,9 @@ class GuaranteeTests(unittest.TestCase):
                 self.assertEqual(guarantee.report(td, 'aarch64', 'check.py', set())[1], 2)
                 scripts = {'aarch64': ('check.py',), 'hasher': ('hasher_check.py',)}
                 with self.assertRaises(SystemExit), redirect_stdout(StringIO()):
-                    guarantee.main(td, ['aarch64'], {'arm-chunk'}, scripts, require_closed=True)
+                    guarantee.main(td, ['aarch64'], {'aarch64': {'arm-chunk'}}, scripts, require_closed=True)
                 with self.assertRaisesRegex(AssertionError, 'entry suite'), redirect_stdout(StringIO()):
-                    guarantee.main(td, ['hasher'], set(), scripts)
+                    guarantee.main(td, ['hasher'], {'hasher': set()}, scripts)
                 export(Path(td) / 'aarch64' / 'release', {'Launch.short': ([HASH, SPEC], ['Nat']),
                                                           'Entry.plain': ([HASH], ['Nat'])})
                 with self.assertRaisesRegex(AssertionError, 'different results'):
@@ -129,14 +145,19 @@ class GuaranteeTests(unittest.TestCase):
             stack.enter_context(redirect_stdout(StringIO()))
             stack.enter_context(redirect_stderr(StringIO()))
             base = ['--toolchain-dir', td, '--jobs', '1', '--guarantee']
-            for i, (more, ran, closed) in enumerate(((['--suite', 'aarch64'], set(), False),
-                                                     (['--suite', 'aarch64', '--arm-chunk', '--require-closed'], {'arm-chunk'}, True),
-                                                     (['--suite', 'x86-linux', '--x86-chunk'], {'x86-chunk'}, False),
-                                                     (['--suite', 'all-targets', '--arm-chunk'], {'arm-chunk'}, False))):
+            arm, intel = {'arm-chunk'}, {'x86-chunk'}
+            for i, (more, ran, closed) in enumerate((
+                    (['--suite', 'aarch64'], {'aarch64': set()}, False),
+                    (['--suite', 'aarch64', '--arm-chunk', '--require-closed'], {'aarch64': arm}, True),
+                    (['--suite', 'x86-linux', '--x86-chunk'], {'x86-linux': intel}, False),
+                    (['--suite', 'all-targets', '--arm-chunk'], {'aarch64': arm, 'x86-linux': set(), 'x86-macos': set()}, False),
+                    (['--suite', 'all-targets', '--arm-chunk', '--x86-chunk'],
+                     {'aarch64': arm, 'x86-linux': intel, 'x86-macos': intel}, False))):
                 out = root / str(i)
                 self.assertEqual(api_run.main([*base, *more, '--out-dir', str(out)]), 0)
                 args = report.call_args.args
-                self.assertEqual((args[0], args[2], args[4]), (out, ran, closed))
+                self.assertEqual((args[0], {k: v for k, v in args[2].items() if k in ran}, args[4]), (out, ran, closed))
+                self.assertFalse(any(v for k, v in args[2].items() if k not in ran))
             for invalid in (['--guarantee', '--suite', 'hasher'], ['--require-closed'], ['--guarantee', '--bootstrap-only']):
                 with self.assertRaises(SystemExit):
                     api_run.main(['--toolchain-dir', td, *invalid])

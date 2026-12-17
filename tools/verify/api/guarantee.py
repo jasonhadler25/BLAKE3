@@ -31,7 +31,9 @@ PREMISES = {
     'ChunkKernel.Calls false': (CHECKED, ARM, 'the ordinary Arm64 chunk worker returns the checked program\'s words'),
     'ChunkKernel.Calls true': (CHECKED, ARM, 'the unrolled Arm64 chunk worker returns the checked program\'s words'),
     'X86Chunk.Kernel': (CHECKED, X86, 'the selected x86-64 chunk-root kernel returns the checked program\'s words'),
-    'Serial.Lower': (BUNDLE, ('Ready', 'HashAll.Available', 'C1', 'ChunkKernel.Calls false', 'Walk.Batches')),
+    # x86/Route.lean: `abbrev Lower := HashAll.Inputs`. The two families share labels, not meanings.
+    'Serial.Lower': {'aarch64': (BUNDLE, ('Ready', 'HashAll.Available', 'C1', 'ChunkKernel.Calls false', 'Walk.Batches')),
+                     'x86': (BUNDLE, ('HashAll.Inputs',))},
     'HashAll.Inputs': {'aarch64': (BUNDLE, ('Ready', 'ChunkKernel.Calls true', 'HashAll.Pairs', 'C1u',
                                             'HashAll.Available', 'C1', 'Walk.Batches')),
                        'x86': (BUNDLE, ('Ready', 'C1_x86', 'Backend.OpenRows'))},
@@ -57,6 +59,13 @@ PREMISES = {
     'X86Chunk.Padding': (ASSUMED, '`pad_block` returns the bytes followed by zeros'),
 }
 FAMILY = {'check.py': 'aarch64', 'x86_check.py': 'x86'}
+FLAG = {'aarch64': ARM, 'x86': X86}
+# Premises that exist in one family only. Reaching one from the other family is a wrong expansion.
+ONLY = {**dict.fromkeys(('ChunkKernel.Calls false', 'ChunkKernel.Calls true', 'C1', 'C1u', 'C1out', 'HashAll.Pairs',
+                         'pair result', 'HashAll.Available', 'Walk.Batches', 'Serial.Prefetch', 'Tweak.Groups',
+                         'Dispatch.Laws'), 'aarch64'),
+        **dict.fromkeys(('X86Chunk.Kernel', 'X86Chunk.Laws', 'X86Chunk.Padding', 'detected platform', 'C1_x86',
+                         'Backend.OpenRows', 'Wide'), 'x86')}
 
 
 def statements(path, claims):
@@ -118,7 +127,8 @@ def results(found, claims):
 
 
 def classify(premises, family, ran):
-    """Expand bundles. Return ({checked label: text}, {assumed label: text})."""
+    """Expand bundles. `ran` holds the machine-code checks that passed for this suite.
+    Return ({checked label: text}, {assumed label: text})."""
     checked, assumed, stack, seen = {}, {}, list(premises), set()
     while stack:
         label = stack.pop().split(' if ')[0]
@@ -126,12 +136,16 @@ def classify(premises, family, ran):
             continue
         seen.add(label)
         assert label in PREMISES, f'premise {label!r} is not classified in guarantee.py'
+        assert ONLY.get(label, family) == family, f'{label!r} is not a premise of the {family} family'
         entry = PREMISES[label]
         if isinstance(entry, dict):
             entry = entry[family]
         if entry[0] == BUNDLE:
             stack.extend(entry[1])
-        elif entry[0] == CHECKED and entry[1] in ran:
+            continue
+        # A kernel can be discharged only by its own family's archive check.
+        assert entry[0] == ASSUMED or entry[1] == FLAG[family], f'{label!r} is not a premise of the {family} family'
+        if entry[0] == CHECKED and entry[1] in ran:
             checked[label] = entry[2]
         else:
             assumed[label] = entry[-1] + (f' (not checked in this run: needs --{entry[1]})' if entry[0] == CHECKED else '')
@@ -163,7 +177,7 @@ def main(out_dir, suites, ran, scripts, require_closed=False):
     for suite in suites:
         if scripts[suite][0] not in FAMILY:
             continue
-        lines, n = report(out_dir, suite, scripts[suite][0], ran)
+        lines, n = report(out_dir, suite, scripts[suite][0], ran[suite])
         print('\n'.join(lines), flush=True)
         total, said = total + n, True
     print('[guarantee] not in this report: the incremental hasher, output reader and stream suites; translation, ABI and '

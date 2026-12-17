@@ -563,8 +563,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.guarantee:
             sys.path.insert(0, str(API))
             import guarantee
-            ran = {flag for flag, suite in (('arm-chunk', 'aarch64'), ('x86-chunk', 'x86-linux'), ('x86-chunk', 'x86-macos'))
-                   if suite in chunks}
+            # Per suite: the archive check of one target says nothing about another.
+            ran = {suite: {'arm-chunk' if suite == 'aarch64' else 'x86-chunk'} if suite in chunks else set() for suite in suites}
             guarantee.main(out_dir, suites, ran, SUITES, args.require_closed)
         print(f"[verify] ALL {len(results)} suite(s) PASSED (dev + release + leanchecker + leanchecker-paranoid).")
         return 0
