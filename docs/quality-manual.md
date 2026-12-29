@@ -14,9 +14,11 @@ discipline, and release promotion rules), see the
 
 | Platform | Its kernels | Checked |
 |---|---|---|
-| 64-bit Arm: Apple Silicon, Linux and macOS | generated assembly: NEON with integer lanes, and SME2 on Apple M4 and later (tested natively on Apple M6) | **proved** at every block and group count, and tested |
-| x86-64: Linux | BLAKE3-Servil's generated assembly: whole chunks with a partial one, the chunk root, and on AVX-512 32 whole chunks or 16 parent nodes at once (dispatched on AMD Zen 5 and later) | **proved** for every input, and tested |
+| 64-bit Arm: Apple Silicon, Linux, Windows, bare-metal | generated assembly: NEON with integer lanes, packed/tweak/output kernels, and SME2 on Apple M4 and later (tested natively on Apple M6) | **proved** at every block and group count (Z3), Rust API proved in Lean 4, and tested |
+| x86-64: Linux, Windows, Intel macOS, BSD, bare-metal | BLAKE3-Servil's generated assembly: partial-chunk, chunk-root, Zen 5 rolled scalar, packed/tweak/output, and on AVX-512 32 whole chunks or 16 parent nodes at once (AMD Zen 5 and later) | **proved** for every input (Z3), scalar core proved in Lean 4, and tested |
 | | upstream's assembly, its symbols renamed and its batch kernels' loads kept within each input (bug 8, below) | **proved** at every shape the crate calls (below), and tested |
+| 64-bit RISC-V (Tier 2): Linux, bare-metal | RV64I scalar and RVV `Zve32x` (+ optional `Zvkb`) vector assembly | **proved** (Z3: scalar RV64I + RVV at VLEN 128 `vl∈{3,4}` and VLEN 256 `vl∈{5,8}`), cross-checked on QEMU, and tested |
+| Arm Cortex-M (Tier 2): Thumb-2 & Helium MVE | Thumb-2 scalar and 4-lane Helium MVE assembly | **proved** (Z3), cross-checked on QEMU, and tested |
 
 ## Protections and their limits
 
@@ -72,9 +74,9 @@ algorithm:
 - `b3sum`'s direct and asynchronous reads, checkfile parser and outboard
   writer (moved to [`servil-software-factory/b3sum`](https://github.com/servil-software-factory/b3sum));
 - the startup self-test (`src/self_test.rs`);
-- the C API (`capi/b3.h` over the crate, `capi/src/lib.rs`), tested
-  through every call against the official test vectors, and from a C
-  program compiled as C11 with every warning an error (`capi/tests/`).
+- the deprecated/experimental C API wrapper was split out into
+  [`servil-software-factory/blake3-servil-c`](https://github.com/servil-software-factory/blake3-servil-c)
+  (not supported).
 
 Everything below aims at this new code. Much of it is `unsafe`: assembly,
 pointer tables, uninitialised scratch buffers, and threads that share
@@ -226,13 +228,10 @@ not authenticate a binary.
   `finalize_each`; the key and the context string sit against pages
   too. The crate with the pool does the same for its calls
   (`test_every_multithreaded_call_inside_guard_pages`:
-  `hash_multithreaded`, `update_multithreaded` and the rest). The C API has its own
-  (`capi/tests/guard_pages.rs`), with the hasher's state in guarded
-  memory as well. Custom guard-page global allocators (`tests/guard_alloc.rs`,
+  `hash_multithreaded`, `update_multithreaded` and the rest). Custom guard-page global allocators (`tests/guard_alloc.rs`,
   `threads/tests/guard_alloc.rs`) back every heap allocation with trailing
   inaccessible pages during full test runs. A byte planted past an input (in `throughput::hash_blocks`)
-  or past an output (in `b3_hasher_finalize_xof`) crashes them. They found
-  bug 8 below as a crash.
+  crashes them. They found bug 8 below as a crash.
 - **On the Mac**: every suite in debug builds (overflow checks and
   debug assertions over the SME2 paths): all clean.
 - **CI on other targets** (GitHub Actions): the suites on Linux x86-64
@@ -465,17 +464,18 @@ On x86-64, BLAKE3-Servil's five generated partial-chunk kernels
 proved for every input: each lane's sixteen blocks from its chaining value
 and counter, with every per-lane, per-block length and flags, and the
 snapshot after every block (`prove_x86.py partial`, 80 cases).
-BLAKE3-Servil's chunk-root kernel (`blake3_chunk_root_x86-64_unix.S`, SSE4.1
-and AVX-512 entries), which hashes an input of one chunk or less to its
+BLAKE3-Servil's chunk-root kernel (`blake3_chunk_root_x86-64_unix.S`, SSE4.1,
+AVX2, and AVX-512 entries), which hashes an input of one chunk or less to its
 root in one call, is proved for every input: 0 to 15 whole blocks before
 the last, every last-block length byte and every flags byte, even with
-CHUNK_START already set (`prove_x86.py chunk_root`, 32 cases). The
+CHUNK_START already set (`prove_x86.py chunk_root`, 48 cases across 3 ISAs,
+plus 3 `root32` 32-byte-input entries). The
 [Rust caller proof](../tools/verify/api/README.md#one-chunk-on-x86-64)
 checks the split and true length above the native shims. BLAKE3-Servil's wide AVX-512 kernels (`c/blake3_avx512_32.S`: k32
 and p32, 32 inputs with incrementing or fixed counters, and p16, 16
 inputs) are proved for every input byte, key, counter, flags and last
 length, at every block count from 1 to 16 and every entry alignment
-(`prove_x86.py` wide cases, 48). Upstream's assembly kernels (SSE4.1, AVX2, AVX-512, under the
+(`prove_x86.py` wide cases, 55). Upstream's assembly kernels (SSE4.1, AVX2, AVX-512, under the
 System V calling convention of Linux and macOS) are proved the same way,
 against the same definition, as far as these cases:
 
@@ -499,12 +499,30 @@ against the same definition, as far as these cases:
 - AVX-512 `xof_many`: 1 to 32 blocks, which is how the crate calls it
   (`ffi_avx512.rs` makes one call per 32 blocks of a longer output).
 
-Every call the crate makes into an assembly kernel, on x86-64 and on
-AArch64, falls within these cases. Open: counts or shapes outside the
-harnesses' stated contracts, which the crate does not call.
+Every call the crate makes into an assembly kernel on AArch64 (`prove_hybrid.py`,
+`prove_packed_aarch64.py`, `prove_output_aarch64.py`, `prove_sme2.py`) and
+x86-64 (`prove_x86.py`, `prove_x86_loop.py`, `prove_output.py`,
+`prove_output8.py`, `prove_packed_x86.py`) falls within the proved kernel
+contracts, as do Arm Cortex-M (`prove_thumb.py`) and RISC-V 64 RV64I scalar
+(`prove_riscv.py`). For RISC-V RVV (`Zve32x` + optional `Zvkb`), `prove_riscv.py`
+proves VLEN 128 (`vl ∈ {3, 4}`) and VLEN 256 (`vl ∈ {5, 8}`) plus rejection
+cases; `vl = 2`, other VLEN-256 values, and VLEN ≥ 512 remain unproved at the
+Z3 layer. Open at the kernel layer: counts or shapes outside each harness's
+stated contract.
 
-The Rust code (the dispatch, the tree walk, the `Hasher`, the pool, the
-batch APIs) is tested, and unproved.
+Above the assembly kernels, covered Rust entry points in `blake3-servil-core`
+and the `std::io` / owning-batch wrappers in `blake3-servil` (`threads/`)
+are verified by the **Rust-to-C2SP Lean 4 API proof suites** under
+`tools/verify/api/` (see [`tools/verify/api/README.md`](../tools/verify/api/README.md)),
+using Charon `0.1.341` + Aeneas `nightly-2026.12.12-b89ab1e` + Rust
+`nightly-2026-11-25` + Lean `4.36.0` in both `dev` and `release` profiles with
+dual independent kernel replay (`leanchecker` and `leanchecker-paranoid`) and
+`--arm-chunk` release machine-code handoff verification. Separately,
+`tools/verify/check_mir_drops.py` runs the crash-only MIR Drop audit confirming
+only the two reviewed `Drop` impls (`Sme2Turn` and `Failed`) exist in
+`blake3-servil-core`. The thread pool and streaming `Pipeline` concurrency layer
+(`threads/src/{lanes,pipeline}.rs`) remains tested under Shuttle + planted-fault
+controls rather than proved in Lean 4.
 
 ### How to read what is proved
 
@@ -522,14 +540,15 @@ proposed to C2SP as the standard's definitive Lean specification
 | Part | Statement | Checked by |
 |---|---|---|
 | The proofs' definition of the compression is the standard's | `tools/verify/lean/Sound.lean`: `symbolic_is_the_specifications` | Lean |
-| Each completed kernel case computes that definition under its harness's contract | `tools/verify/prove_hybrid.py`, `prove_sme2.py` (with `prove_block_loop.py` and `prove_hybrid_loop.py` for the SME2 block loops), and on x86-64 `prove_x86.py`: every output word equal to the definition's, which `lean_spec.py` reads from Lean's `compress.json` | Z3 |
+| Each completed kernel case computes that definition under its harness's contract | `prove_hybrid.py`, `prove_packed_aarch64.py`, `prove_output_aarch64.py`, `prove_sme2.py` (with `prove_block_loop.py` and `prove_hybrid_loop.py`); on x86-64 `prove_x86.py`, `prove_x86_loop.py`, `prove_output.py`, `prove_output8.py`, `prove_packed_x86.py`; on RISC-V `prove_riscv.py`; on Cortex-M `prove_thumb.py`: every output word equal to the definition's, which `lean_spec.py` reads from Lean's `compress.json` | Z3 |
 
 **What the proofs rely on.** Lean rests on its kernel and three
 standard axioms (`propext`, `Classical.choice`, `Quot.sound`). The kernel
 proofs prove the assembled machine code, and rest on Z3, on our model of
-each AArch64 instruction they meet, on the assembler and disassembler,
+each AArch64, x86-64, RISC-V 64 (`riscv64.py`), and Thumb-2/MVE (`thumb.py`)
+instruction they meet, on the assembler and disassembler,
 and on `lean_spec.py`'s reading of Lean's `compress.json`. Each
-instruction's model is checked against the CPU on random states and, for
+AArch64 instruction's model is checked against the CPU on random states and, for
 85 of the 86 NEON and integer forms the kernels use and 19 of the 23
 streaming forms, proved equal to Arm's own specification of the
 architecture (Sail's Armv9.4, run by Isla); the rest (`tbl`, four moves
@@ -539,6 +558,9 @@ and stores, are checked against the CPU. The x86-64 proofs rest likewise on
 CPU in CI on every change: 312 vector forms across the instruction-set
 groups (81 of them memory forms) and 24 alignment-fault controls on a
 GitHub machine with AVX-512 (the job's log names the CPU's features).
+The RISC-V and Cortex-M instruction models are cross-checked against
+`qemu-riscv64` (`cross_check_riscv.py`) and `qemu-system-arm`
+(`cross_check_thumb.py`) in CI.
 
 **How the checkers are checked.**
 
@@ -560,62 +582,128 @@ GitHub machine with AVX-512 (the job's log names the CPU's features).
 
 ### How to run the proofs and read their verdicts
 
-Lean (install with [elan](https://github.com/leanprover/elan); each
-directory's `lean-toolchain` names the version):
+The core formal-verification layers run locally without containers (specialized
+hardware/specification checks such as `isla_check.py`, `cross_check_sme.py`,
+`check_mir_drops.py --group build-std`, and generator-freshness checks remain
+separate commands). For a guided check of local prerequisites and reproducible
+multi-layer execution, use the stdlib-only runner `tools/verify/local.py`
+(formal-verification layers only; never invokes runtime test suites or release
+scripts):
 
 ```sh
-python3 c2sp/BLAKE3/check.py        # the definition: C2SP's text, its appendix, the test vectors
-python3 tools/verify/lean/emit.py   # the proofs' compression is the standard's (needs python3-z3)
+# 1. Inspect Python, Z3, Lean 4 + replay tools, Rustup/MIR targets, GNU timeout, Clang/LLVM, QEMU, and RAM:
+python3 tools/verify/local.py --doctor --profile full
+
+# 2. Preview exact shell-quoted commands without executing:
+python3 tools/verify/local.py --list --profile full --x86-no-wide
+
+# 3. Run profiles serially:
+python3 tools/verify/local.py --profile fast          # ~94s on Apple M6 (7 steps; specs/invariants/tests only)
+python3 tools/verify/local.py --profile api --jobs 4  # ~6–15 min warm (dev + release Lean 4)
+python3 tools/verify/local.py --profile kernels --isa thumb
+python3 tools/verify/local.py --profile kernels --isa x86 --x86-no-wide       # 442 non-wide cases (16 GiB RAM)
+python3 tools/verify/local.py --profile kernels --isa aarch64 --darwin-kernels  # macOS subset (incl. SME2)
 ```
 
-Each prints, for every theorem, the axioms it depends on, and fails on
-any beyond Lean's standard three, so exit status 0 means Lean has checked
-every proof it builds, completely.
+**Prerequisites and platform caveats:**
 
-Z3 (an AArch64 Linux machine with Python 3 and `python3-z3`, Clang and
-llvm-objdump 17 or later; details in [`tools/verify/README.md`](../tools/verify/README.md)):
+- **Python & Z3:** Python >= 3.12 and `z3-solver >= 4.15` (do not use Z3 4.13.3,
+  which crashes on exit). Install `z3-solver` inside a Python virtual environment
+  outside the checkout
+  (`python3 -m venv "$HOME/.venvs/blake3-verify" && "$HOME/.venvs/blake3-verify/bin/pip" install 'z3-solver>=4.15'`) rather
+  than via `PYTHONPATH`: `tools/verify/api/run.py --arm-chunk` invokes
+  `chunk_call.py` with `python3 -I -B` (isolated mode ignores `PYTHONPATH`).
+- **Lean 4 & replay checkers:** Each Layer 1 directory's `lean-toolchain` pins
+  its Lean version (`c2sp/BLAKE3` uses Lean `4.34.1`), while `spec/lean/check.py`
+  also requires `leanexport` and `leanchecker-paranoid` (which bare `elan` does
+  not ship). Run `python3 tools/verify/api/run.py --bootstrap-only` once
+  (~760 MiB download, ~12 GiB unpacked in `~/.cache/blake3-servil-api-verify/`)
+  to provision Lean `4.36.0` (including `leanexport` + `leanchecker-paranoid`),
+  Charon `0.1.341`, and Aeneas `nightly-2026.12.12-b89ab1e` (supported hosts:
+  Linux x86-64/arm64, Apple Silicon macOS; needs `curl`, `zstd`, and GNU
+  `timeout -k`, via `brew install coreutils` on macOS). Keep system/Homebrew
+  `clang` ahead of Lean's `bin/` on `PATH` (Lean bundles an internal `clang`
+  without cross-arch targets; `local.py` isolates Lean's `bin/` to Lean steps
+  automatically).
+- **First-run side effects of `fast`:** Running `c2sp/BLAKE3/check.py` and
+  `tools/verify/lean/emit.py` downloads `test_vectors.json` on first run if
+  absent, builds `.lake/` caches, and may write `traces.json` in the checkout.
+  `check_mir_drops.py --group standard` requires the standard rustup cross
+  targets (pass `--install-targets` on first run); run `check_mir_drops.py` and
+  `api/run.py` serially (never concurrently in the same checkout).
+- **Clang / LLVM >= 17 & macOS vs. Linux:** Requires `clang`, `llvm-objdump`,
+  and `ld.lld` (for x86 proofs). On macOS, Apple Clang omits the RISC-V backend
+  (`brew install llvm` supplies upstream LLVM, which `local.py` prepends
+  automatically for LLVM steps); `prove_sme2.py` (all 11 targets, 41 cases),
+  `prove_packed_aarch64.py`, `prove_output_aarch64.py`, `prove_thumb.py`, and
+  all 442 non-wide x86 cases run natively on macOS. Only `prove_hybrid.py`
+  (579 cases, Linux ELF `aarch64.py`), `mutants.py`, `cross_check.py`, and
+  `prove_x86.py` wide cases (55 cases reading `/proc/meminfo`) require Linux.
+  Pass `--darwin-kernels` on macOS to omit the two Linux-only proof sets
+  explicitly (`--darwin-kernels` is rejected on Linux).
+- **Memory:** `prove_x86.py` wide cases (`k32` at 16 blocks) can use up to
+  22 GiB per worker (`WIDE_GB = 24`) and are included in **both** default and
+  `--x86-representative` (262 cases). On 16 GiB Linux hosts pass `--x86-no-wide`
+  to run all 442 non-wide x86 cases (`sse41 avx2 avx512 partial`).
+
+**Measured wall-clock reference (Apple M6, 12 CPUs, 16 GiB RAM, Z3 5.4.1):**
+`--profile fast` passes 7/7 steps in **~94s** (`c2sp/BLAKE3/check.py` 8.8s,
+`spec/lean/check.py` 11.6s, `spec/lean/test_check.py` 31.3s, `lean/emit.py` 5.6s,
+`unsafe_reasons.py` 0.9s, `check_mir_drops.py --group standard` 29.9s, `tools/verify`
+unit tests 6.2s); `prove_output.py` 1.0s, `prove_output8.py` 1.3s, `prove_thumb.py`
+7.5s, `prove_output_aarch64.py` 32.0s, `prove_packed_aarch64.py` 39.6s,
+`prove_sme2.py` (all 11 targets, 41 cases incl. `x2_every` 12.3s) 65.7s,
+`prove_packed_x86.py` 123.6s, `prove_x86_loop.py` 304.7s. (Timings vary with Z3 version.)
+
+**Direct per-layer commands (underlying scripts invoked by `local.py`):**
 
 ```sh
-python3 tools/verify/prove_hybrid.py   # every declared hybrid-kernel case
-python3 tools/verify/prove_sme2.py chunks chunks_at messages parents xof chunks_x2 every parents_every xof_every messages_every x2_every
-                                      # fixed-count cases and loop inductions
-python3 tools/verify/mutants.py        # wrong kernels, each rejected
+# Layer 1 — Lean specifications, emit sync, unsafe/MIR static checks:
+python3 c2sp/BLAKE3/check.py                 # C2SP text, appendix, official test vectors
+python3 -B spec/lean/check.py                # standalone blake3-servil-core Lean API spec + replay
+python3 tools/verify/lean/emit.py            # Z3 compress.json & Generic.lean match C2SP
+python3 tools/unsafe_reasons.py              # Sound:/Debug-only: rationale audit
+python3 -I -B tools/verify/check_mir_drops.py --group standard  # crash-only MIR Drop audit (Sme2Turn & Failed only)
+
+# Layer 2 — Rust-to-C2SP Lean 4 API proofs (dev + release + dual kernel replay):
+python3 -I -B tools/verify/api/run.py --suite all --jobs 4 --arm-chunk --guarantee
+# Optional 226 planted Rust fault controls (hours): add --controls
+
+# Layer 3 — Z3 symbolic assembly & machine-code kernel proofs:
+python3 tools/verify/prove_hybrid.py         # AArch64 NEON/hybrid (579 cases; Linux ELF)
+python3 tools/verify/prove_packed_aarch64.py # AArch64 packed, tweak, compress_at (219 cases)
+python3 tools/verify/prove_output_aarch64.py # AArch64 independent output & induction (23 cases + 3 controls)
+python3 tools/verify/prove_sme2.py chunks chunks_at messages parents xof chunks_x2 every parents_every xof_every messages_every x2_every  # 41 cases
+python3 tools/verify/prove_x86.py            # x86-64 all 497 cases (--representative: 262; sse41 avx2 avx512 partial: 442 non-wide)
+python3 tools/verify/prove_x86_loop.py       # x86-64 arbitrary-count induction (51 cases; default workers)
+python3 tools/verify/prove_output.py         # AVX-512 16-way output + 4 controls
+python3 tools/verify/prove_output8.py        # AVX2 8-way output + 4 controls
+python3 tools/verify/prove_packed_x86.py     # x86-64 packed, tweak, xof0 (251 cases)
+python3 tools/verify/prove_riscv.py          # RISC-V 64 RV64I + RVV Zve32x/Zvkb (VLEN 128/256 covered shapes)
+python3 tools/verify/prove_thumb.py          # Arm Cortex-M Thumb-2 + Helium MVE (11 cases + control)
+python3 tools/verify/mutants.py              # planted assembly fault controls (Linux ELF)
 ```
 
-The x86-64 proofs run on any machine with Python 3, `python3-z3`, Clang and
-LLVM's `ld.lld`; their instruction model is checked against the CPU by
-`tools/verify/cross_check_x86.py`, in CI on every change:
-
-```sh
-python3 tools/verify/prove_x86_loop.py --workers 4
-                                      # every input count, by induction
-python3 tools/verify/prove_x86.py     # every declared assembled-kernel case
-python3 tools/verify/prove_x86.py --representative   # a shorter selection
-```
-
-`sh tools/verify/long-proofs.sh` runs all of it after a change to a
-kernel or the proof tools: every harness's complete matrix, the
-planted-error controls and the Arm CPU cross-check. The harnesses report
-their current case counts. A proved case states equality between the code
-and the definition for every input in its contract; a failed one prints
-`NOT PROVED` with what it could not prove, and the run ends with exit
-status 1.
+Each Lean check prints every theorem's axiom inventory and fails on any axiom
+beyond Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`).
+`sh tools/verify/long-proofs.sh` runs the full Linux kernel matrix, planted
+assembly controls, and Arm CPU cross-checks. A proved Z3 case states equality
+between assembled machine code and the C2SP definition for every input in its
+contract; a failed case prints `NOT PROVED` and exits 1.
 
 ## Check it yourself
 
 Building the shipped library crates requires only `rustc` (LLVM assembles
 both x86-64 and AArch64/SME2 kernels directly via `core::arch::global_asm!`).
-To run the full test and check suite (which also compiles the official
-`blake3` reference oracle and `capi/` tests with a C compiler):
+To run the full runtime test and policy suite:
 
 ```sh
 git clone -b main https://github.com/servil-software-factory/BLAKE3 && cd BLAKE3
-cargo nextest run --release --lib --tests         # the one-thread crate
+cargo nextest run --release --lib --tests         # the one-thread crate (blake3-servil-core)
 cargo nextest run --release --manifest-path threads/Cargo.toml --lib --tests
 cargo test --release --doc                        # each doc example in its own process
 cargo nextest run --release --manifest-path test_vectors/Cargo.toml
-cargo nextest run --release --manifest-path capi/Cargo.toml   # the C API
-sh tools/check-builds.sh                          # full target×feature -D warnings, Shuttle, controls, counts
+sh tools/check-builds.sh                          # full target×feature -D warnings, Shuttle, controls
 python3 tools/dependency_policy.py                # cargo-deny + cargo-vet + lockfile checks
 ```
 
@@ -860,13 +948,15 @@ these model tests are run with Shuttle's own scheduling.
 
 ## Formal verification: what we tried and considered
 
-- **Kani** (bounded model checking) and **Aeneas** (safe Rust
-  translated to Lean): used for the pool's cuts and batch tables (Kani)
-  and the tree walk and the Hasher (Aeneas, with machine-code proofs of
-  whole calls beside them), then set aside: they
-  took most of the proofs' hours and tools, and mutation testing,
-  coverage, and guard pages test that Rust well. The proofs keep to the
-  assembly, where tests reach least.
+- **Kani** (bounded model checking): tried earlier for the pool's cuts and
+  batch tables, then set aside in favor of Shuttle concurrency models and
+  Lean 4 API proofs.
+- **Charon + Aeneas to Lean 4**: actively deployed and CI-enforced across
+  `blake3-servil-core` and `blake3-servil`'s `std::io`/owning-batch wrappers
+  (`tools/verify/api/run.py`), checking unmodified Rust in both `dev` and
+  `release` builds under `leanchecker` + `leanchecker-paranoid` alongside
+  `--arm-chunk` release machine-code handoff verification and hundreds of
+  planted Rust fault controls (`--controls`).
 - **Miri**: used until 0.8, on the portable Rust kernels, which users
   never ran; it cannot run assembly, so it went with them. It found
   bug 7 below.

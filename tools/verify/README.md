@@ -14,10 +14,11 @@ premises), and the universal `2^{129}`-state x86-64 CPUID/XCR0 feature lattice.
 
 Commands:
 
-    python3 tools/verify/prove_hybrid.py [KERNEL...]   # c/blake3_neon_hybrid_aarch64.S: c1, c1u, k2-k10, p2-p9, q2-q9, l2-l9, kn, pn, x1, x4, x8 (577 cases)
+    python3 tools/verify/local.py --doctor              # inspect local tools, targets, and RAM without running proofs
+    python3 tools/verify/prove_hybrid.py [KERNEL...]   # c/blake3_neon_hybrid_aarch64.S: c1, c1u, b1, b1_32, k2-k10, p2-p9, q2-q9, l2-l9, kn, pn, x1, x4, x8 (579 cases)
     python3 tools/verify/prove_hybrid.py c1 c1u        # 68 cases, all four one-block alias combinations per kernel
     python3 tools/verify/prove_sme2.py [KERNEL...]     # c/blake3_sme2_aarch64.S: chunks, chunks_at, messages, parents, xof, and the chunk and parent kernels at every group count (36 cases, minutes); c/blake3_sme2_hybrid_aarch64.S: chunks_x2 (2 cases, 2 min)
-    python3 tools/verify/prove_sme2.py xof_every messages_every x2_every  # the other kernels at every group count (x2_every about 12 minutes)
+    python3 tools/verify/prove_sme2.py xof_every messages_every x2_every  # the other kernels at every group count (~12 s for x2_every on Apple M6)
     python3 tools/verify/lean/emit.py                   # the definition, from the Lean specification (needs Lean)
     python3 tools/verify/cross_check.py                 # the NEON and integer models against the CPU
     python3 tools/verify/cross_check_sme.py             # the streaming SVE and SME2 models against the CPU (needs SME2)
@@ -29,8 +30,8 @@ Commands:
     python3 tools/verify/prove_output.py                # 16 independent AVX-512 CV/root outputs; four fault controls
     python3 tools/verify/prove_output8.py               # 8 independent AVX2 CV/root outputs; four fault controls
     python3 tools/verify/prove_output_aarch64.py        # independent NEON (8+3) & SME2 (16-lane) CV/root outputs + induction (23 cases)
-    python3 tools/verify/prove_packed_x86.py            # direct-load Packed, counter-tweak, xof0, and AVX2 xof_many kernels on AVX2/AVX-512 (248 cases)
-    python3 tools/verify/prove_packed_aarch64.py        # direct-load Packed, counter-tweak, compress_at16/32, compact x4/x3_sha3, and xof0 kernels on NEON/SME2 (203 cases)
+    python3 tools/verify/prove_packed_x86.py            # direct-load Packed, counter-tweak, xof0, and AVX2/AVX-512 xof_many kernels on AVX2/AVX-512 (251 cases)
+    python3 tools/verify/prove_packed_aarch64.py        # direct-load Packed, counter-tweak, compress_at16/32, compact x4/x3_sha3, and xof0 kernels on NEON/SME2 (219 cases)
     python3 tools/verify/prove_riscv.py                 # RISC-V scalar (c/blake3_scalar_riscv64.S) and RVV 1.0 Zve32x/Zvkb (c/blake3_rvv_riscv64.S) kernels
     python3 tools/verify/cross_check_riscv.py           # RISC-V scalar and RVV symbolic models against QEMU (qemu-riscv64)
     python3 tools/verify/prove_thumb.py                 # Arm Cortex-M Thumb-2 scalar (c/blake3_scalar_thumbv8m.S) and Helium MVE (c/blake3_mve_thumbv8m.S) kernels

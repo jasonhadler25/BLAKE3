@@ -47,41 +47,11 @@ reads no topology and binds nothing.)
 
 ## How it is checked
 
-BLAKE3-Servil is built by AIs under Zooko's direction and checked by formal proofs, causal tests, and pre-registered multi-family AI security audits ([`audits/v0.21.0/`](audits/v0.21.0/), [`audits/v0.21.0-addendum/`](audits/v0.21.0-addendum/), and [`QUALITY.md`](QUALITY.md)).
+BLAKE3-Servil is built by AIs under Zooko's direction and checked by formal proofs, causal tests, and pre-registered multi-family AI security audits ([`audits/v0.21.0/`](audits/v0.21.0/), [`audits/v0.21.0-addendum/`](audits/v0.21.0-addendum/), and [`QUALITY.md`](QUALITY.md)):
 
-Its checks go further than most:
-
-- **Symbolic Z3 proofs** check assembly kernels. **Lean 4 source proofs** check parts of
-  the Rust tree, dispatch, scalar compression, streaming hash and XOF against the C2SP
-  specification. On Arm64 macOS, you can [prepare a
-  context once and reuse it](tools/verify/api/README.md#reusing-a-derive-key-context).
-  For every message length the proof checks `TreeHasher::hash` and
-  `convenience::hash_with` against the same C2SP bytes, including the hash of
-  the context itself. It assumes startup and the stated native worker contracts.
-  On [Arm64 macOS](tools/verify/api/README.md#whole-messages-on-aarch64),
-  for messages up to 1,024 bytes an existing hasher needs only successful
-  startup and a scalar kernel. For `convenience::hash` and `hash_with` the
-  [startup proof](tools/verify/api/README.md#from-initialization-to-a-short-hash-on-arm64-macos)
-  follows the first uncontended `initialize()` through to those short
-  results, assuming self-test and atomic replies. Add
-  [--arm-chunk](tools/verify/api/README.md#checking-the-arm64-macos-chunk-call)
-  to check the compiled scalar handoff and the kernels in a fresh release library.
-  Longer messages rely on child values or batch operations,
-  parent compression and, above 2,048 bytes, successful platform acquisition.
-  On **0–64 bytes** the result also agrees with `compress_at(input, 0)`
-  under [its separate contract](tools/verify/api/README.md#short-messages-on-aarch64).
-  (x86-64 Aeneas source suites were retired per #748; all x86-64 assembly
-  kernels remain checked by Z3.)
-  The proofs also cover batch layout and [streaming I/O](tools/verify/api/README.md#owning-batches-stdio-adapters-and-streaming-reads).
-  Under the core contracts, `Hasher::update_reader` keeps bytes delivered
-  before a read error, and any finite sequence of `OutputReader` seeks and
-  reads returns the requested XOF windows. A refused seek leaves the cursor
-  alone, and a seek past the end stops at EOF rather than wrapping.
-  Run `python3 tools/verify/api/run.py`
-  to extract and replay both `dev` and `release` proofs as CI does (Rust `nightly-2026-11-25`,
-  Charon `0.1.341`, Aeneas `nightly-2026.12.12-b89ab1e`, Lean `4.36.0` with
-  `leanchecker` and `leanchecker-paranoid`). Add `--suite all-targets` for Intel macOS.
-  [QUALITY.md](QUALITY.md) explains the assumptions and limits.
+- **Assembly kernels:** Z3 checks assembled machine code against our Lean 4 formalization of the [C2SP BLAKE3 specification](https://c2sp.org/BLAKE3) across AArch64 (NEON/hybrid and SME2), x86-64 (SSE4.1, AVX2, AVX-512, and AMD Zen 5), Arm Cortex-M (Thumb-2 and Helium MVE), and covered RISC-V 64 shapes (RV64I scalar and RVV `Zve32x`/optional `Zvkb` at VLEN 128/256). For the inputs and preconditions stated by each harness, the proofs check functional equivalence, buffer bounds, calling-convention preservation, and secret-independent control flow and memory addresses.
+- **Rust interfaces:** Lean 4 proofs (`tools/verify/api/run.py`) check covered `blake3-servil-core` Rust entry points and `blake3-servil`'s `std::io` / owning-batch wrappers in both `dev` and `release` builds; the multithreaded thread pool and `Pipeline` concurrency layer are tested separately under Shuttle and planted-fault controls.
+- **Reproduce locally (no containers):** From a checkout, run `python3 tools/verify/local.py --doctor` to inspect local prerequisites without running proofs, then run `python3 tools/verify/local.py --profile fast`. See [Run the formal proofs locally](QUALITY.md#run-the-formal-proofs-locally) for setup, full-proof commands, and timings, and [What we check, and where each check stops](QUALITY.md#what-we-check-and-where-each-check-stops) for boundaries and assumptions.
 - **Causal Testing and planted-fault controls:** every landing verifies red→green
   test causality (`cargo-causal`) alongside cross-family AI semantic
   fault planting and handcrafted fault controls for the concurrency model,

@@ -2,7 +2,7 @@
 
 BLAKE3-Servil computes standard BLAKE3 hashes, and it computes them fast. Much of the speed comes from hand-written assembly, where one wrong rotation, or one byte read past the end of a buffer, can hide behind a great many passing tests.
 
-So we check the machine code itself. We assemble the kernels and use the Z3 solver to compare the resulting instructions with a specification of BLAKE3 written in Lean. The proofs check that the hash is right, that every read and write stays inside the caller's buffers, and that no branch or memory address depends on secret input. Then we plant bugs in the kernels and make sure the proofs reject each one. We rely on a check once we have seen it catch a real mistake.
+So we check the machine code itself. We assemble the kernels and use the Z3 solver to check the resulting instructions against our Lean 4 formalization of the [C2SP BLAKE3 specification](https://c2sp.org/BLAKE3). For the inputs and preconditions stated by each proof, we check functional equivalence, buffer bounds, calling-convention preservation, and that no branch or memory address depends on secret input (these proofs do not defend against all hardware microarchitectural side channels). Then we plant bugs in the kernels and make sure the proofs reject each one. We rely on a check once we have seen it catch a real mistake.
 
 The Rust around the kernels is tested against fixed golden test vectors, not an oracle implementation. At startup the library hashes known inputs, and it aborts if an answer is wrong. Hand it a buffer that is too short, and it panics before it returns a wrong hash.
 
@@ -15,21 +15,82 @@ cargo nextest run --release --lib --tests
 cargo nextest run --release --manifest-path threads/Cargo.toml --lib --tests
 ```
 
-To replay the Lean 4 Rust API proofs locally, run `python3 tools/verify/api/run.py` (see [`tools/verify/api/README.md`](tools/verify/api/README.md)). The [quality manual](docs/quality-manual.md) has the commands for the assembly proofs and the planted bugs, along with the exact cases each proof covers.
+## Run the formal proofs locally
+
+You can replay the formal-verification suites locally without Docker or containers. The runner (`tools/verify/local.py`) requires Python 3.12+ and uses only the Python standard library; individual profiles require the local tools listed below. (Runtime tests use `cargo nextest` above, and release reproducibility uses [Verify a release](#verify-a-release) below.)
+
+### Quick start (setup, environment check, and `fast` profile)
+
+Run all commands from the repository root. Put the Python virtual environment anywhere outside the checkout and activate it so `z3-solver` is visible both directly and under isolated `python3 -I` mode (used by `tools/verify/api/run.py --arm-chunk`):
+
+```sh
+# 1. Create a Python 3.12+ virtual environment with Z3 >= 4.15 (do not use 4.13.3):
+python3 -m venv "$HOME/.venvs/blake3-verify"
+. "$HOME/.venvs/blake3-verify/bin/activate"
+python3 -m pip install 'z3-solver>=4.15'
+
+# 2. Provision the pinned Lean 4.36.0 toolchain (includes `leanexport` and
+#    `leanchecker-paranoid`, which bare `elan` does not ship; ~760 MiB download,
+#    ~12 GiB unpacked in ~/.cache/blake3-servil-api-verify/).
+#    On macOS first install GNU timeout: `brew install coreutils` (and `brew install llvm` for RISC-V).
+python3 tools/verify/api/run.py --bootstrap-only
+
+# 3. Inspect prerequisites without running any proofs:
+python3 tools/verify/local.py --doctor --profile fast
+
+# 4. Run the fast specification, invariant, and self-test profile (~1.5 min on Apple M6):
+python3 tools/verify/local.py --profile fast
+```
+
+> **What a successful `fast` run means:** The Lean 4 specifications, Lean→Z3 generated spec synchronization, `unsafe`/`debug_assert!` rationale audit, crash-only MIR Drop audit, and verifier self-tests passed. It does **not** replay the Rust API proofs or the assembled-kernel proofs — use `api` and `kernels` below for those.
+
+### Replay implementation proofs (`api`, `kernels`, `full`)
+
+Before choosing a kernel command, check your host limits:
+
+- **Complete kernel matrix (`kernels` / `full`):** Requires **Linux** (AArch64 or x86-64 with `gcc-aarch64-linux-gnu`) and **>= 24 GiB RAM** for the 55 wide AVX-512 cases in `prove_x86.py` (up to 22 GiB each). Note that `--x86-representative` still includes all 55 wide cases; use `--x86-no-wide` on 16 GiB Linux hosts.
+- **macOS (Apple Silicon):** Runs `fast`, `api`, `prove_sme2.py` (all 41 SME2 cases), `prove_packed_aarch64.py`, `prove_output_aarch64.py`, `prove_thumb.py`, all 442 non-wide x86 cases, and (with `brew install llvm`, which `local.py` puts ahead of Apple Clang automatically) `prove_riscv.py`. Pass `--darwin-kernels` to omit the two Linux-only items (`prove_hybrid.py` and the 55 `prove_x86.py` wide cases) explicitly.
+
+```sh
+# Preview exact shell-quoted commands before running anything:
+python3 tools/verify/local.py --list --profile api
+
+# Replay existing Rust-to-C2SP Lean 4 API proofs (dev + release + assumption ledger + Arm64 handoff):
+python3 tools/verify/local.py --profile api --jobs 4
+
+# Replay assembly-kernel proofs (single fast ISA, Linux 16 GiB non-wide x86, or macOS subset):
+python3 tools/verify/local.py --profile kernels --isa thumb
+python3 tools/verify/local.py --profile kernels --isa x86 --x86-no-wide
+python3 tools/verify/local.py --profile kernels --isa aarch64 --darwin-kernels
+
+# Run all three layers serially on a >= 24 GiB Linux host (saving logs to a new dir outside the repo):
+python3 tools/verify/local.py --profile full --jobs 4 --log-dir "$HOME/tmp/blake3-verify-logs"
+```
+
+| Profile | What a successful run checks | Additional tools (beyond Python 3.12+) | Typical wall-clock |
+|---|---|---|---|
+| `fast` | Lean 4 specs, Lean→Z3 spec sync, `unsafe`/`debug_assert!` audit, crash-only MIR Drop audit, verifier self-tests | `z3-solver >= 4.15` (venv), Lean 4 + `leanexport` + `leanchecker-paranoid`, `rustup` (with standard targets or `--install-targets`) | ~1.5 min (Apple M6) |
+| `api` | Existing Rust API proofs for covered `blake3-servil-core` entry points and `std::io` adapters (`dev` + `release`), assumption ledger (`--guarantee`), and Arm64 release machine-code handoff (`--arm-chunk`) | `rustup`, `cargo`, `curl`, `zstd`, GNU `timeout -k`, `z3-solver >= 4.15` in a venv (supported hosts: Linux x86-64/arm64, Apple Silicon macOS) | ~6–15 min (warm cache) |
+| `kernels` | Assembled machine code vs. the Lean 4 BLAKE3 formalization across AArch64, x86-64, Cortex-M, and covered RISC-V shapes | `z3-solver >= 4.15`, Clang/LLVM >= 17 (`llvm-objdump`, `ld.lld`); Linux + >= 24 GiB RAM for full matrix | 7.5 s (`thumb`) to ~45 min (full) |
+| `full` | `fast` → `api` → `kernels` in strict serial order | Union of the above | ~1 hour |
+
+**No silent skips:** `local.py` fails closed in `--doctor` if any prerequisite for the requested profile is missing rather than silently dropping checks. Any reduced-coverage opt-out (`--no-mir`, `--no-arm-chunk`, `--x86-no-wide`, `--x86-representative`, `--sme2-fast`, `--darwin-kernels`) must be passed explicitly and is printed as `OMITTED:` in the final summary and `summary.json`. Pass `--log-dir <new-dir>` (must not exist yet and must be outside the repository checkout) to archive per-step logs. A zero exit status means every planned step succeeded; exit 1 means a prerequisite or proof failed; exit 2 means invalid flags or log-dir path.
+
+The [quality manual](docs/quality-manual.md#proofs) and [`tools/verify/api/README.md`](tools/verify/api/README.md) list every underlying script, exact case count, pinned toolchain version, assumption, and planted-fault control (including `tools/verify/api/run.py --controls` and `--require-closed`, which fails while any open premise remains in the assumption ledger).
 
 ## What we check, and where each check stops
 
 | Layer | How we check it | Where it stops |
 |---|---|---|
-| Assembly kernels | [Z3 proofs](tools/verify/README.md) compare assembled instructions with the Lean specification. | The input shapes each proof states, the toolchain, and the hardware. |
-| Rust interfaces | Private fields and checked constructors reject bad input, [Lean 4 API proofs](tools/verify/api/README.md) check Rust entry points against the C2SP specification, and guard pages crash any test that strays one byte out of bounds. | Callers keep borrowed buffers valid during `unsafe` zero-copy lending calls, and combine only subtree chaining values computed under the same key. |
-| Threads | [Shuttle](https://github.com/awslabs/shuttle) runs the thread pool and pipeline through thousands of schedules, and must catch the concurrency bugs we plant. | Schedules it has not tried. |
+| Assembly kernels | [Z3 proofs](tools/verify/README.md) check assembled machine code against our Lean 4 formalization of the C2SP BLAKE3 specification across AArch64 (NEON/SME2), x86-64 (SSE4.1/AVX2/AVX-512/Zen 5), Arm Cortex-M (Thumb-2/Helium MVE), and covered RISC-V 64 shapes (RV64I scalar and RVV `Zve32x`/optional `Zvkb` at VLEN 128/256). | The input shapes and preconditions each proof states (e.g., RISC-V RVV `vl=2` and VLEN >= 512 are unproved), instruction models (checked against hardware/QEMU/Arm Isla), the toolchain, and hardware microarchitectural side channels. |
+| Rust interfaces | Private fields and checked constructors reject bad input; [Lean 4 API proofs](tools/verify/api/README.md) check covered `blake3-servil-core` Rust entry points and `blake3-servil`'s `std::io`/owning-batch adapters in both `dev` and `release` builds; `check_mir_drops.py` runs the crash-only MIR Drop audit (confirming only `Sme2Turn` and `Failed` have `Drop` impls); and guard pages crash any test that strays one byte out of bounds. | Extraction and modeling boundaries listed by `--guarantee`, unproved APIs outside the current Lean suites (full `blake3-servil-core` public API coverage is an active goal), caller buffer lifetimes during `unsafe` zero-copy lending calls, and combining only subtree chaining values computed under the same key. |
+| Threads | [Shuttle](https://github.com/awslabs/shuttle) runs the thread pool and pipeline through thousands of schedules, and must catch the concurrency bugs we plant. | Schedules it has not tried; the thread pool and `Pipeline` are tested under Shuttle rather than proved in Lean 4. |
 | `unsafe` Rust | Every block carries a `// Sound:` comment giving its reason, enforced by `tools/unsafe_reasons.py`. | The script finds a missing reason; reviews and audits judge a weak one. |
 | Behavior | Tests check results against fixed golden test vectors (not an oracle implementation), and each bug fix brings a test that catches the bug on the old code. | The shapes the tests cover. |
 | Supply chain | The shipped libraries have no third-party runtime or build dependencies. Even constant-time comparison is our own, in [`src/ct.rs`](src/ct.rs). | The Rust compiler, the system C library, and development tools. |
 | Correctness & security audits | Every change gets an independent AI review from a different model family; before each release, multiple independent model families run [simplicity](https://github.com/servil-software-factory/.github/blob/main/manual/simplicity-audit-prompt.md) and [pre-registered security audits](https://github.com/servil-software-factory/.github/blob/main/manual/05-preregistered-audits.md) with prompts and raw transcripts published. | What the models notice with those prompts; audits work alongside tests and proofs. |
 
-Linux x86-64, Windows x86-64, macOS AArch64, and Linux AArch64 are proved, and tuned on dedicated hardware. So are the bare-metal targets that share their kernels. 64-bit RISC-V and Arm Cortex-M meet the same standard of correctness, tested in CI and emulation, with best-effort speed.
+The assembly proofs cover kernels used on Linux and Windows x86-64, macOS and Linux AArch64, and bare-metal targets sharing those kernels; we tune the primary desktop and server targets on dedicated hardware. RISC-V 64 (RV64I and covered RVV VLEN 128/256 shapes) and Arm Cortex-M (Thumb-2 and Helium MVE) kernels also receive Z3 formal checks and CI/QEMU testing, with best-effort performance tuning.
 
 ## Audits you can read
 
