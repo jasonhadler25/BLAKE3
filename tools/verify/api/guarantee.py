@@ -75,7 +75,7 @@ PREMISES = {
     'Wide': (ASSUMED, 'a premise of the theorem; read it there'),
     'Serial.Prefetch': (ASSUMED, 'the prefetch call returns'),
     'Tweak.Groups': (ASSUMED, 'the grouped tweak kernel returns a bounded prefix of its row'),
-    'OneBlock.Short': (ASSUMED, 'the AArch64 <= 32 B one-block kernel returns the requested prefix of the C2SP root compression (Z3-proved in tools/verify/prove_packed_aarch64.py)'),
+    'OneBlock.Short': (CHECKED, ARM, 'the AArch64 <= 32 B one-block kernels in the archive (`compress_at16`/`compress_at32`) return the requested 16- or 32-byte C2SP root prefix; `compress_one_at_le32` zero-pads and passes exact arguments for all lengths 0..=32 (probe build)'),
     'Dispatch.Laws': (ASSUMED, 'a premise of the theorem; read it there'),
     # Both are theorems for every mode and context string (`Entry.mode`, `Entry.context`); see DERIVED.
     # Only a raw context string (`Mode::DeriveKey`) needs the first phase, an ordinary hash of the string.

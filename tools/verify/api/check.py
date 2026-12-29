@@ -42,9 +42,9 @@ MODULES = ('Api/TypesExternal Api/Types Api/Block Api/Scratch Api/FunsExternal A
            'Backend HashRoute HashAll Tweak Route Entry Short Initialize Started Claims').split()
 # External correctness hypotheses, not ordinary domain conditions on inputs.
 CLAIMS = {'Split.left_len': [], 'Split.walk': [], 'Split.refused': []}
-NATIVE = ('not run here: --arm-chunk checks both scalar kernels of the release archive, separate and in place, '
-          'and their four shims; prove_packed_aarch64.py covers selected packed kernel cases. Neither proves '
-          'Tweak.Groups or the dispatch callbacks.')
+NATIVE = ('not run here: --arm-chunk checks both scalar kernels of the release archive (separate and in place), '
+          'the b1/b1_32 and compress_at16/32 one-block kernels, and all six shims; prove_packed_aarch64.py covers '
+          'selected packed kernel cases. Neither proves Tweak.Groups or the dispatch callbacks.')
 CLAIMS['Walk.shortcut'] = []
 for name in ('wide','finish','children','root_children','hash'):
     CLAIMS['Walk.'+name] = ['Walk.Laws']

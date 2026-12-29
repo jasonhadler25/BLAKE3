@@ -46,7 +46,8 @@ theorem buffer (x : S U8) (h : x.val.length ≤ 64) :
 variable [host : Runtime]
 
 /-- AArch64 `compress_one_at_le32` contract (`blake3_servil_aarch64_compress_at{16,32}`,
-    Z3-proved in `tools/verify/prove_packed_aarch64.py` for all `block_len`, `flags`,
+    checked against the release machine code under `run.py --arm-chunk` and Z3-proved
+    in `tools/verify/prove_packed_aarch64.py` for all `block_len`, `flags`,
     `counter`, `key`, `input`, and `trunc16`). -/
 def Short (host : Runtime) : Prop :=
   ∀ (n : Usize) (x : S U8) (t : U64) (cv : CV) (f : U8),

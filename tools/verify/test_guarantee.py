@@ -89,10 +89,13 @@ class GuaranteeTests(unittest.TestCase):
         caller, library = {}, {}
         assumed = guarantee.classify(['Serial.Lower', 'Serial.Prefetch if cold'], 'aarch64', {'arm-chunk'}, caller, library)[1]
         self.assertEqual((set(caller), set(library), set(assumed)), ({'Ready'}, {'HashAll.Flag'}, {'Walk.Batches', 'Serial.Prefetch'}))
-        # The in-place kernel premises need the Arm64 archive check of the same run.
-        for label in ('C1', 'C1u'):
+        # The in-place and <= 32 B short one-block kernel premises need the Arm64 archive check of the same run.
+        for label in ('C1', 'C1u', 'OneBlock.Short'):
             self.assertEqual(list(guarantee.classify([label], 'aarch64', {'arm-chunk'})[0]), [label])
             self.assertIn('needs --arm-chunk', guarantee.classify([label], 'aarch64', {'x86-chunk'})[1][label])
+        # With --arm-chunk, OneBlock.compress_at, compress_at_16, scalar, Hot.same, and Tweak.finish have zero assumed premises.
+        for claim in ('OneBlock.compress_at', 'OneBlock.compress_at_16', 'OneBlock.scalar', 'Hot.same', 'Tweak.finish'):
+            self.assertEqual(guarantee.classify(check.CLAIMS[claim], 'aarch64', {'arm-chunk'})[1], {}, claim)
         # Without the machine-code check of this run the kernel premise is an assumption.
         for ran in (set(),):
             checked, assumed = guarantee.classify(['ChunkKernel.Calls false'], 'aarch64', ran)

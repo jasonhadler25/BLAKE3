@@ -45,6 +45,23 @@ pub unsafe extern "C" fn probe_in_place_CHOICE(cv: &mut CVWords, block: &[u8; BL
 }
 '''
 
+# The <= 32 B one-block shim: the Lean `Runtime.short` slot behind `OneBlock.Short`.
+PROBE_SHORT = '''
+#[cfg(target_arch = "aarch64")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn probe_short_OUT(
+    input: *const u8,
+    len: usize,
+    counter: u64,
+    key: &CVWords,
+    flags: u8,
+    out: &mut [u8; OUT],
+) {
+    // Sound: the probe caller supplies `len <= 32` readable bytes at `input`.
+    *out = compress_one_at_le32::<OUT>(unsafe { core::slice::from_raw_parts(input, len) }, counter, key, flags);
+}
+'''
+
 X86_PROBE = '''
 #[unsafe(no_mangle)]
 pub unsafe extern "sysv64" fn probe_pad_block(
@@ -213,6 +230,205 @@ def handoff_in_place(code):
     assert solver.check() == unsat, 'one-block arguments differ'
 
 
+def _check_sp_aligned(m, where):
+    """Enforce AArch64 16-byte stack-pointer alignment (`SCTLR_EL1.SA=1`)."""
+    sp = m.x['sp']
+    assert isinstance(sp, arm.Ptr) and sp.region == 'stack', (where, 'non-stack sp', sp)
+    off = sp.offset if isinstance(sp.offset, int) else arm.concrete(sp.offset)
+    assert off is not None and off % 16 == 0, (where, f'misaligned sp offset {sp.offset!r}')
+
+
+def _check_ret_x30(op, operands, where):
+    if op == 'ret':
+        assert not operands or operands == ['x30'], (where, f'non-x30 return `{op} {", ".join(operands)}`')
+
+
+_X18_RE = re.compile(r'\b[xw]18\b')
+
+
+def _check_no_x18(op, operands, where):
+    """Darwin reserves `x18` as a platform register that the OS may zero asynchronously;
+    neither shims nor kernels may touch `x18`/`w18`, even with save/restore."""
+    assert not _X18_RE.search(', '.join(operands)), (where, f'Darwin reserved register x18/w18 referenced by `{op} {", ".join(operands)}`')
+
+
+def handoff_short(code, relocs, start, out_bytes):
+    """Prove `compress_one_at_le32<OUT>` for every length `0..=32`: strict `[0, n)`
+    source reads, zero padding to 16 (n <= 16) or 32 (17 <= n <= 32) bytes, exact
+    dispatch to `_blake3_servil_aarch64_compress_at{16,32}` with disjoint input/output
+    buffers and exact `(ptr, counter, key, flags | trunc16_bit | (n << 16), out)`
+    arguments, real `bl` link-register overwrite (`x30`), `ret` through `x30` only,
+    16-byte live SP alignment at every `[sp]` access and call boundary, Darwin `x18`
+    preservation, exact `out_bytes` writeback, and full AAPCS64 callee-saved restoration."""
+    assert out_bytes in (16, 32), out_bytes
+    trunc_bit = 0x100 if out_bytes == 16 else 0
+    for n in range(33):
+        in_bytes = [BitVec(f'in_{i}', 8) for i in range(n)]
+        key_bytes = [BitVec(f'key_{i}', 8) for i in range(32)]
+        digest = [BitVec(f'dig_{i}', 8) for i in range(out_bytes)]
+        counter = BitVec('counter', 64)
+        flags8 = BitVec('flags', 8)
+        stack = arm.Region('stack', 4096, True, None, alignment=16)
+        inp = arm.Region('input', n, False, lambda o, ib=in_bytes: ib[o], alignment=1)
+        key = arm.Region('key', 32, False, lambda o, kb=key_bytes: kb[o], alignment=4)
+        out = arm.Region('out', out_bytes, True, None, alignment=1)
+        m = arm.Machine(code, {'stack': stack, 'input': inp, 'key': key, 'out': out})
+        m.x = {i: BitVec(f'caller_x{i}', 64) for i in range(18)}
+        m.x[0] = arm.Ptr('input', 0)
+        m.x[1] = BitVecVal(n, 64)
+        m.x[2] = counter
+        m.x[3] = arm.Ptr('key', 0)
+        m.x[4] = Concat(BitVec('high_flags', 32), ZeroExt(24, flags8))
+        m.x[5] = arm.Ptr('out', 0)
+        saved_x = {r: BitVec(f'save_x{r}', 64) for r in range(18, 30)}
+        m.x.update(saved_x)
+        m.x[30] = arm.Ptr('return', 0)
+        m.x['sp'] = arm.Ptr('stack', 4096)
+        m.v = {i: [BitVec(f'v{i}_{j}', 32) for j in range(4)] for i in range(32)}
+        saved_v = {r: list(m.v[r][:2]) for r in range(8, 16)}
+
+        pc, called, returned = start, None, False
+        for _ in range(256):
+            op, operands = code[pc]
+            _check_no_x18(op, operands, f'short shim out={out_bytes} n={n} pc={pc:#x}')
+            if op == 'bl':
+                rel = relocs.get(pc)
+                assert rel is not None and rel[0] == 'ARM64_RELOC_BRANCH26', (n, pc, rel)
+                target = rel[1]
+                _check_sp_aligned(m, f'bl {target} at {pc:#x} n={n}')
+                assert not isinstance(m.x[18], arm.Ptr) and hybrid.same(m.x[18], saved_x[18]), (n, 'Darwin x18 modified before call')
+                # Hardware `bl` writes the return address into LR (`x30`).
+                m.x[30] = arm.Ptr('code', pc + 4)
+                if target == '_memcpy':
+                    dst, src, length = m.x[0], m.x[1], m.x[2]
+                    assert isinstance(dst, arm.Ptr) and dst.region == 'stack', (n, dst)
+                    assert isinstance(src, arm.Ptr) and src.region == 'input' and src.offset == 0, (n, src)
+                    s_len = Solver()
+                    s_len.set(timeout=5000)
+                    s_len.add(length != BitVecVal(n, 64))
+                    assert s_len.check() == unsat, (n, 'memcpy length differs')
+                    for j in range(n):
+                        m.store(dst + j, m.load(src + j, 1), 1)
+                    x18_before = m.x[18]
+                    arm.clobber(m, keep_x0=True)
+                    m.x[18] = x18_before
+                    pc += 4
+                    continue
+                want_target = '_blake3_servil_aarch64_compress_at16' if n <= 16 else '_blake3_servil_aarch64_compress_at32'
+                assert target == want_target and called is None, (n, target, want_target, called)
+                width = 16 if n <= 16 else 32
+                k_in, k_ctr, k_key, k_fl, k_out = m.x[0], m.x[1], m.x[2], m.x[3], m.x[4]
+                assert isinstance(k_in, arm.Ptr) and isinstance(k_in.offset, int), (n, k_in)
+                assert not isinstance(k_ctr, arm.Ptr) and not isinstance(k_fl, arm.Ptr), (n, k_ctr, k_fl)
+                assert isinstance(k_key, arm.Ptr) and k_key.region == 'key' and k_key.offset == 0, (n, k_key)
+                assert isinstance(k_out, arm.Ptr) and k_out.region in ('stack', 'out') and isinstance(k_out.offset, int), (n, k_out)
+                # `prove_compress_at_image` proves the kernel under disjoint `input`/`key`/`out` regions;
+                # require strict non-overlap between `k_out[0..out_bytes)` and `k_in[0..width)` (and `key`).
+                if k_out.region == k_in.region:
+                    assert k_out.offset + out_bytes <= k_in.offset or k_in.offset + width <= k_out.offset, (
+                        f'short kernel input/output buffers overlap at out={out_bytes} n={n}: '
+                        f'in=[{k_in.offset}, {k_in.offset + width}) out=[{k_out.offset}, {k_out.offset + out_bytes})'
+                    )
+                got_in = [m.load(k_in + j, 1) for j in range(width)]
+                assert all(not isinstance(g, arm.Ptr) for g in got_in), (n, got_in)
+                want_in = in_bytes + [BitVecVal(0, 8)] * (width - n)
+                want_fl32 = ZeroExt(24, flags8) | BitVecVal(trunc_bit | (n << 16), 32)
+                s_arg = Solver()
+                s_arg.set(timeout=5000)
+                s_arg.add(Or(
+                    k_ctr != counter,
+                    Extract(31, 0, k_fl) != want_fl32,
+                    *(g != w for g, w in zip(got_in, want_in)),
+                ))
+                assert s_arg.check() == unsat, f'short kernel arguments differ at out={out_bytes} n={n}'
+                for j in range(out_bytes):
+                    m.store(k_out + j, digest[j], 1)
+                x18_before = m.x[18]
+                arm.clobber(m, keep_x0=False)
+                m.x[18] = x18_before
+                called = target
+                pc += 4
+                continue
+            assert pc not in relocs, (n, pc, relocs[pc])
+            _check_ret_x30(op, operands, f'short shim out={out_bytes} n={n} pc={pc:#x}')
+            if re.search(r'\[\s*sp\b', ', '.join(operands)):
+                _check_sp_aligned(m, f'short shim {op} at {pc:#x} n={n}')
+            if op == 'movi.2d' and len(operands) == 2 and operands[1] in ('#0', '#0x0', '#0000000000000000'):
+                op, operands = 'movi', [operands[0] + '.2d', '#0']
+            nxt = arm.step(m, pc, op, operands)
+            if nxt == 'ret':
+                returned = True
+                break
+            pc = pc + 4 if nxt is None else nxt
+
+        assert returned and called is not None, (n, returned, called)
+        assert isinstance(m.x[30], arm.Ptr) and m.x[30].region == 'return' and m.x[30].offset == 0, (n, m.x[30])
+        assert isinstance(m.x['sp'], arm.Ptr) and m.x['sp'].region == 'stack' and m.x['sp'].offset == 4096, (n, m.x['sp'])
+        assert set(out.bytes) == set(range(out_bytes)), (n, sorted(out.bytes))
+        assert all(not isinstance(out.bytes[j], arm.Ptr) for j in range(out_bytes)), (n, out.bytes)
+        assert all(not isinstance(m.x[r], arm.Ptr) for r in saved_x), (n, {r: m.x[r] for r in saved_x})
+        s_end = Solver()
+        s_end.set(timeout=5000)
+        diffs = [out.bytes[j] != digest[j] for j in range(out_bytes)]
+        diffs.extend(m.x[r] != v for r, v in saved_x.items())
+        diffs.extend(m.v[r][j] != saved_v[r][j] for r in range(8, 16) for j in range(2))
+        s_end.add(Or(*diffs))
+        assert s_end.check() == unsat, f'short shim output or callee-saved ABI differs at out={out_bytes} n={n}'
+
+
+def prove_compress_at_image(image, name, stop, nbytes, trunc16):
+    """Prove release-archive `_blake3_servil_aarch64_compress_at{16,32}` equal to
+    the C2SP BLAKE3 Lean specification for all symbolic `input`, `key`, 64-bit
+    `counter`, 8-bit `flags`, and 8-bit `block_len` (arbitrary upper 32 bits of `x3`),
+    enforcing 16-byte SP alignment at every `[sp]` access, `ret` through `x30` only,
+    leaf-only execution (no calls), and full AAPCS64 + Darwin `x18` ABI preservation."""
+    out_bytes = 16 if trunc16 else 32
+    out_words = 4 if trunc16 else 8
+    raw = hybrid.byte_symbols('in_', nbytes)
+    key = hybrid.byte_symbols('key', 32)
+    regions = {
+        'input': arm.Region('input', nbytes, False, lambda o: raw[o]),
+        'key': arm.Region('key', 32, False, lambda o: key[o]),
+        'out': arm.Region('out', out_bytes, True, None),
+    }
+    s = hybrid.Setup(image, name, stop, regions)
+    ctr = BitVec('ctr', 64)
+    flags = BitVec('flags', 8)
+    blen = BitVec('blen', 8)
+    m = s.m
+    m.x[0] = arm.Ptr('input', 0)
+    m.x[1] = ctr
+    m.x[2] = arm.Ptr('key', 0)
+    fl32 = ZeroExt(24, flags) | BitVecVal(0x100 if trunc16 else 0, 32) | (ZeroExt(24, blen) << 16)
+    m.x[3] = Concat(BitVec('high_fl', 32), fl32)
+    m.x[4] = arm.Ptr('out', 0)
+    pc = s.entry
+    while True:
+        m.steps += 1
+        assert m.steps <= 100_000, (name, 'too many steps')
+        assert pc in m.code, (name, f'pc {pc:#x} outside kernel')
+        mnem, ops = m.code[pc]
+        _check_no_x18(mnem, ops, f'{name} at {pc:#x}')
+        assert mnem not in ('bl', 'blr'), (name, mnem, pc)
+        _check_ret_x30(mnem, ops, f'{name} at {pc:#x}')
+        if re.search(r'\[\s*sp\b', ', '.join(ops)):
+            _check_sp_aligned(m, f'{name} {mnem} at {pc:#x}')
+        nxt = arm.step(m, pc, mnem, ops)
+        if nxt == 'ret':
+            to = m.x[30]
+            assert isinstance(to, arm.Ptr) and to.region == 'return' and to.offset == 0, (name, to)
+            break
+        pc = nxt if nxt is not None else pc + 4
+    hybrid.check_abi(m)
+    out = m.regions['out']
+    assert set(out.bytes) == set(range(out_bytes)), (name, sorted(out.bytes))
+    padded = raw + [BitVecVal(0, 8)] * (64 - nbytes)
+    want = hybrid.spec.compress(hybrid.spec.words(key), hybrid.spec.words(padded), ctr, ZeroExt(24, blen), ZeroExt(24, flags))[:out_words]
+    got = hybrid.spec.words([out.bytes[j] for j in range(out_bytes)])
+    assert all(hybrid.same(got[wi], want[wi]) for wi in range(out_words)), (name, trunc16, 'compress_at word differs')
+    return m.steps
+
+
 def run(*cmd, **kw):
     return subprocess.check_output(cmd, timeout=120, **kw)
 
@@ -260,6 +476,25 @@ class Object:
         assert set(code) == set(range(start, last_rel, 4))
         handoff(code, kernel=kernel, tail_targets=tail_targets)
 
+    def short_shim(self, out_bytes):
+        start = self.symbols[f'_probe_short_{out_bytes}']
+        next_syms = [pc for pc in self.symbols.values() if pc > start]
+        sym_end = min(next_syms) if next_syms else len(self.text)
+        code = arm.disassemble(self.path, start, sym_end, llvm=True)
+        assert set(code) == set(range(start, sym_end, 4))
+        rels = {}
+        for p, kind, dest in self.reloc:
+            if start <= p < sym_end:
+                assert p not in rels, ('multiple relocs at same pc', p)
+                if kind == 'ARM64_RELOC_BRANCH26':
+                    op = code[p][0]
+                    if op == 'bl':
+                        assert self.text[p:p+4] == bytes.fromhex('00000094'), ('bl with zero addend required', p, dest)
+                    elif op == 'b':
+                        assert self.text[p:p+4] == bytes.fromhex('00000014'), ('tail branch with zero addend required', p, dest)
+                rels[p] = (kind, dest)
+        handoff_short(code, rels, start, out_bytes)
+
     def kernel(self, name, stop):
         start, end = self.symbols[name], self.symbols[stop]
         assert 0 <= start < end <= len(self.text)
@@ -270,6 +505,9 @@ class Object:
 
 def prove(case):
     image, name, stop, count, same, expected = case
+    if same in ('short_t16', 'short_t32'):
+        steps = prove_compress_at_image(image, name, stop, count, trunc16=(same == 'short_t16'))
+        return (name, count, same), steps
     if same in ('b1', 'b1_32'):
         steps, program = hybrid.prove_b1(image, is_32b=(same == 'b1_32'), entry=name, end=stop)
         assert program == expected, (name, 'wrong B1 program')
@@ -306,6 +544,9 @@ def arm_shims(source, folder, tools):
         for choice in ('false', 'true'):
             fh.write(PROBE.replace('CHOICE', choice))
             fh.write(PROBE_IN_PLACE.replace('CHOICE', choice))
+    with (copy/'src/ffi_packed.rs').open('a') as fh:
+        for out_w in ('16', '32'):
+            fh.write(PROBE_SHORT.replace('OUT', out_w))
     run('cargo', 'rustc', '--lib', '--target', check.TARGET, '--offline', '--locked', '--release',
         '--', '--emit=obj', '-Ccodegen-units=1', cwd=copy,
         env=dict(os.environ, CARGO_TARGET_DIR=str(folder/'probe-build'), CARGO_INCREMENTAL='0'))
@@ -755,7 +996,10 @@ def kernels(source, folder, tools, target, programs):
         names = ['_blake3_servil_hybrid_c1' + suffix for suffix in ('', 'u')]
         b1_names = [('_blake3_servil_hybrid_b1', '_blake3_servil_hybrid_b1_end', 'b1'),
                     ('_blake3_servil_hybrid_b1_32', '_blake3_servil_hybrid_b1_32_end', 'b1_32')]
-        lib, dep, obj = build(source, folder, tools, target, names + [n for n, _, _ in b1_names])
+        short_names = [('_blake3_servil_aarch64_compress_at16', '_blake3_servil_aarch64_compress_at16_end', 16),
+                       ('_blake3_servil_aarch64_compress_at32', '_blake3_servil_aarch64_compress_at32_end', 32)]
+        all_entries = names + [n for n, _, _ in b1_names] + [n for n, _, _ in short_names]
+        lib, dep, obj = build(source, folder, tools, target, all_entries)
         kernel, shim = Object(tools, obj), arm_shims(source, folder, tools)
         for choice, suffix, name in zip(('false', 'true'), ('', 'u'), names, strict=True):
             stop = '_blake3_servil_hybrid_k1' + suffix + '_end'
@@ -768,6 +1012,12 @@ def kernels(source, folder, tools, target, programs):
         for name, stop, kind in b1_names:
             image = kernel.kernel(name, stop)
             cases.append((image, name, stop, 1, kind, programs[0]))
+        for out_bytes in (16, 32):
+            shim.short_shim(out_bytes)
+        for name, stop, nbytes in short_names:
+            image = kernel.kernel(name, stop)
+            for kind in ('short_t16', 'short_t32'):
+                cases.append((image, name, stop, nbytes, kind, None))
         return lib, dep, prove, cases
 
     mac = target == 'x86_64-apple-darwin'
@@ -814,16 +1064,16 @@ def main(work, jobs, target=check.TARGET):
     with tempfile.TemporaryDirectory(dir=work) as folder:
         lib, dep, worker, cases = kernels(source, Path(folder), tools, target, programs)
         expected = {(case[1], case[-3], case[-2]) for case in cases}
-        assert len(expected) == len(cases) == 38
+        assert len(expected) == len(cases) == 42
         for case, steps in workers.each(worker, cases, jobs):
             expected.remove(case)
             name, count, same = case
-            print(name, count, same if same in ('in place', 'b1', 'b1_32') else 'input=last' if same else 'separate', steps, flush=True)
+            print(name, count, same if same in ('in place', 'b1', 'b1_32', 'short_t16', 'short_t32') else 'input=last' if same else 'separate', steps, flush=True)
         assert not expected, expected
         assert driver.inputs(source) == receipt['inputs'] == driver.inputs(driver.ROOT)
         assert driver.digest(source/'Cargo.lock') == receipt['inputs']['tools/release/Cargo.lock']
         archive = retain(lib, dep, work, Path(folder), host, target)
-        print(f'{target}: checked all four shims, both one-block in-place cases, b1/b1_32 and {len(cases)} kernel cases:', archive, 'SHA-256', driver.digest(archive))
+        print(f'{target}: checked all six shims, both one-block in-place cases, b1/b1_32, compress_at16/32 and {len(cases)} kernel cases:', archive, 'SHA-256', driver.digest(archive))
 
 
 if __name__ == '__main__':

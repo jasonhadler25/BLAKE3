@@ -642,3 +642,177 @@ mov x4, x5'''
         with patch.object(prove_x86, 'prove_root32', return_value=(326, row0)) as pr32:
             self.assertEqual(chunk.prove_x86(('img', 'avx512', 0, 'root32', row0)), (('avx512', 0, 'root32'), 326))
             pr32.assert_called_once_with('img', 'avx512')
+
+    def test_arm_short_shim_and_faults(self):
+        # Darwin arm64, pinned Rust: `probe_short_16` (compress_one_at_le32::<16>) covering all 33 lengths 0..=32.
+        body16 = [
+            ('sub', ['sp', 'sp', '#0x70']),                   # 0x00
+            ('stp', ['x22', 'x21', '[sp, #0x40]']),           # 0x04
+            ('stp', ['x20', 'x19', '[sp, #0x50]']),           # 0x08
+            ('stp', ['x29', 'x30', '[sp, #0x60]']),           # 0x0c
+            ('add', ['x29', 'sp', '#0x60']),                  # 0x10
+            ('mov', ['x19', 'x5']),                           # 0x14
+            ('mov', ['x20', 'x3']),                           # 0x18
+            ('mov', ['x21', 'x2']),                           # 0x1c
+            ('mov', ['x2', 'x1']),                            # 0x20
+            ('mov', ['x1', 'x0']),                            # 0x24
+            ('orr', ['w22', 'w4', 'w2', 'lsl #16']),          # 0x28
+            ('cmp', ['x2', '#0x11']),                         # 0x2c
+            ('b.hs', ['0x64']),                               # 0x30 -> 0x64
+            ('cmp', ['x2', '#0x10']),                         # 0x34
+            ('b.eq', ['0x48']),                               # 0x38 -> 0x48
+            ('stp', ['xzr', 'xzr', '[sp, #0x20]']),           # 0x3c
+            ('add', ['x0', 'sp', '#0x20']),                   # 0x40
+            ('bl', ['0x44']),                                 # 0x44 -> _memcpy
+            ('add', ['x1', 'sp', '#0x20']),                   # 0x48 (wait: 0x48 is after bl!)
+            ('orr', ['w3', 'w22', '#0x100']),                 # 0x4c
+            ('add', ['x4', 'sp', '#0x10']),                   # 0x50
+            ('mov', ['x0', 'x1']),                            # 0x54
+            ('mov', ['x1', 'x21']),                           # 0x58
+            ('mov', ['x2', 'x20']),                           # 0x5c
+            ('bl', ['0x60']),                                 # 0x60 -> _compress_at16
+            ('b', ['0xa0']),                                  # 0x64 -> 0xa0
+            ('cmp', ['x2', '#0x20']),                         # 0x68
+            ('b.eq', ['0x88']),                               # 0x6c -> 0x88
+            ('movi.2d', ['v0', '#0000000000000000']),         # 0x70
+            ('stp', ['q0', 'q0', '[sp, #0x20]']),             # 0x74
+            ('cmp', ['x2', '#0x21']),                         # 0x78
+            ('b.hs', ['0xc4']),                               # 0x7c -> panic
+            ('add', ['x0', 'sp', '#0x20']),                   # 0x80
+            ('bl', ['0x84']),                                 # 0x84 -> _memcpy
+            ('add', ['x1', 'sp', '#0x20']),                   # 0x88
+            ('orr', ['w3', 'w22', '#0x100']),                 # 0x8c
+            ('add', ['x4', 'sp', '#0x10']),                   # 0x90
+            ('mov', ['x0', 'x1']),                            # 0x94
+            ('mov', ['x1', 'x21']),                           # 0x98
+            ('mov', ['x2', 'x20']),                           # 0x9c
+            ('bl', ['0xa0']),                                 # 0xa0 -> _compress_at32
+            ('ldr', ['q0', '[sp, #0x10]']),                   # 0xa4
+            ('str', ['q0', '[x19]']),                         # 0xa8
+            ('ldp', ['x29', 'x30', '[sp, #0x60]']),           # 0xac
+            ('ldp', ['x20', 'x19', '[sp, #0x50]']),           # 0xb0
+            ('ldp', ['x22', 'x21', '[sp, #0x40]']),           # 0xb4
+            ('add', ['sp', 'sp', '#0x70']),                   # 0xb8
+            ('ret', []),                                      # 0xbc
+            ('bl', ['0xc0']),                                 # 0xc0 -> panic
+        ]
+        # Fix exact branch targets matching 4-byte offsets of body16:
+        # 0x30: b.hs -> 0x68, 0x38: b.eq -> 0x4c, 0x64: b -> 0xa4, 0x6c: b.eq -> 0x8c, 0x7c: b.hs -> 0xc0
+        body16[12] = ('b.hs', ['0x68'])
+        body16[14] = ('b.eq', ['0x4c'])
+        body16[25] = ('b', ['0xa4'])
+        body16[27] = ('b.eq', ['0x8c'])
+        body16[31] = ('b.hs', ['0xc0'])
+        code = {i * 4: pair for i, pair in enumerate(body16)}
+        relocs = {
+            0x44: ('ARM64_RELOC_BRANCH26', '_memcpy'),
+            0x60: ('ARM64_RELOC_BRANCH26', '_blake3_servil_aarch64_compress_at16'),
+            0x84: ('ARM64_RELOC_BRANCH26', '_memcpy'),
+            0xa0: ('ARM64_RELOC_BRANCH26', '_blake3_servil_aarch64_compress_at32'),
+            0xc0: ('ARM64_RELOC_BRANCH26', '__panic'),
+        }
+        chunk.handoff_short(code, relocs, 0, 16)
+        # Planted semantic faults MUST all be rejected:
+        for label, pc, repl in [
+            ('drop_trunc16_bit', 0x4c, ('mov', ['w3', 'w22'])),
+            ('wrong_len_shift', 0x28, ('orr', ['w22', 'w4', 'w2', 'lsl #8'])),
+            ('wrong_threshold_16', 0x2c, ('cmp', ['x2', '#0x10'])),
+            ('drop_zero_pad16', 0x3c, ('mov', ['x9', 'x9'])),
+            ('drop_zero_pad32', 0x74, ('mov', ['x9', 'x9'])),
+            ('wrong_counter_reg', 0x58, ('mov', ['x1', 'x20'])),
+            ('wrong_key_reg', 0x5c, ('mov', ['x2', 'x21'])),
+            ('drop_writeback', 0xa8, ('mov', ['x9', 'x9'])),
+            ('clobber_callee_saved', 0xb0, ('mov', ['x9', 'x9'])),
+            ('drop_lr_restore', 0xac, ('ldp', ['x29', 'xzr', '[sp, #0x60]'])),
+            ('ret_x0', 0xbc, ('ret', ['x0'])),
+        ]:
+            bad = dict(code)
+            bad[pc] = repl
+            with self.subTest(fault=label), self.assertRaises((AssertionError, chunk.arm.Unproved)):
+                chunk.handoff_short(bad, relocs, 0, 16)
+        # Overlapping input/output stack buffers (with readback retargeted to the overlap so only
+        # the disjointness check rejects it) MUST fail with an overlap error.
+        overlap = dict(code)
+        overlap[0x50] = ('add', ['x4', 'sp', '#0x20'])
+        overlap[0xa4] = ('ldr', ['q0', '[sp, #0x20]'])
+        with self.assertRaisesRegex(AssertionError, 'overlap'):
+            chunk.handoff_short(overlap, relocs, 0, 16)
+        # Touching Darwin-reserved x18 (even when saved and restored without a call in between) MUST fail.
+        x18_shim = dict(code)
+        x18_shim[0x10] = ('add', ['x18', 'sp', '#0x60'])
+        with self.assertRaisesRegex(AssertionError, 'x18'):
+            chunk.handoff_short(x18_shim, relocs, 0, 16)
+        # Save, use, and restore x18 cleanly inside a minimal shim sequence (no call, restored before ret):
+        x18_save_restore = dict(code)
+        x18_save_restore[0x10] = ('str', ['x18', '[sp]'])
+        x18_save_restore[0xa8] = ('ldr', ['x18', '[sp]'])
+        with self.assertRaisesRegex(AssertionError, 'x18'):
+            chunk.handoff_short(x18_save_restore, relocs, 0, 16)
+        # Misaligned 8-byte SP frame (0x78) MUST fail SP-alignment check at `[sp]` access.
+        misaligned = dict(code)
+        misaligned[0x00] = ('sub', ['sp', 'sp', '#0x78'])
+        misaligned[0xb8] = ('add', ['sp', 'sp', '#0x78'])
+        with self.assertRaisesRegex(AssertionError, 'misaligned sp'):
+            chunk.handoff_short(misaligned, relocs, 0, 16)
+        # Misaligned SP ONLY across a `bl` call (no `[sp]` access while misaligned) MUST fail at `bl`.
+        bl_misaligned = dict(code)
+        bl_misaligned[0x5c] = ('sub', ['sp', 'sp', '#0x8'])
+        with self.assertRaisesRegex(AssertionError, 'misaligned sp'):
+            chunk.handoff_short(bl_misaligned, relocs, 0, 16)
+        # Kernel-level negative controls on `prove_compress_at_image`: `ret x0`, misaligned `[sp]`,
+        # non-leaf `bl`, and Darwin `x18` save/use/restore.
+        bad_ret_img = hybrid.Image(
+            {'_k': 0, '_end': 4},
+            {0: 0, 1: 0, 2: 0, 3: 0},
+            {0: ('ret', ['x0'])},
+        )
+        with self.assertRaisesRegex(AssertionError, 'non-x30 return'):
+            chunk.prove_compress_at_image(bad_ret_img, '_k', '_end', 16, True)
+        bad_sp_img = hybrid.Image(
+            {'_k': 0, '_end': 16},
+            dict(enumerate(bytes(16))),
+            {
+                0: ('sub', ['sp', 'sp', '#40']),
+                4: ('str', ['x0', '[sp]']),
+                8: ('add', ['sp', 'sp', '#40']),
+                12: ('ret', []),
+            },
+        )
+        with self.assertRaisesRegex(AssertionError, 'misaligned sp'):
+            chunk.prove_compress_at_image(bad_sp_img, '_k', '_end', 16, True)
+        bad_bl_img = hybrid.Image(
+            {'_k': 0, '_end': 8},
+            dict(enumerate(bytes(8))),
+            {0: ('bl', ['0x4']), 4: ('ret', [])},
+        )
+        with self.assertRaises(AssertionError):
+            chunk.prove_compress_at_image(bad_bl_img, '_k', '_end', 16, True)
+        bad_x18_img = hybrid.Image(
+            {'_k': 0, '_end': 20},
+            dict(enumerate(bytes(20))),
+            {
+                0: ('sub', ['sp', 'sp', '#16']),
+                4: ('str', ['x18', '[sp]']),
+                8: ('mov', ['x18', 'x4']),
+                12: ('ldr', ['x18', '[sp]']),
+                16: ('ret', []),
+            },
+        )
+        with self.assertRaisesRegex(AssertionError, 'x18'):
+            chunk.prove_compress_at_image(bad_x18_img, '_k', '_end', 16, True)
+        # Object.short_shim MUST reject nonzero embedded branch addends (`01000094`).
+        fake_obj = chunk.Object.__new__(chunk.Object)
+        fake_obj.path = Path('fake.o')
+        fake_obj.symbols = {'_probe_short_16': 0, '_probe_other': 8}
+        fake_obj.reloc = [(0, 'ARM64_RELOC_BRANCH26', '_memcpy')]
+        fake_obj.text = bytes.fromhex('01000094c0035fd6')
+        with patch.object(chunk.arm, 'disassemble', return_value={0: ('bl', ['0x4']), 4: ('ret', [])}):
+            with self.assertRaisesRegex(AssertionError, 'zero addend'):
+                fake_obj.short_shim(16)
+        # Verify worker wrapper dispatches `short_t16` / `short_t32` to `prove_compress_at_image`.
+        with patch.object(chunk, 'prove_compress_at_image', return_value=740) as pshort:
+            self.assertEqual(
+                chunk.prove(('img', '_blake3_servil_aarch64_compress_at16', '_end', 16, 'short_t16', None)),
+                (('_blake3_servil_aarch64_compress_at16', 16, 'short_t16'), 740),
+            )
+            pshort.assert_called_once_with('img', '_blake3_servil_aarch64_compress_at16', '_end', 16, trunc16=True)

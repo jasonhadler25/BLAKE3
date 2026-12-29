@@ -381,10 +381,18 @@ rustc +nightly-2026-11-25 --edition=2024 -O -C panic=abort --target aarch64-appl
 ```
 
 The proof reads the two scalar kernels **from that core archive**, including
-the round schedule. For each kernel it checks all 16 block counts plus the
-one-block case where the prefix and last-block pointers coincide, and the
-**in-place** one-block case behind `C1` and `C1u`: the block is both input
-and last, and the eight words are written over the key.
+the round schedule, along with the short single-block kernels
+(`blake3_servil_aarch64_compress_at16` and `blake3_servil_aarch64_compress_at32`)
+behind `OneBlock.Short`. For each scalar kernel it checks all 16 block counts
+plus the one-block case where the prefix and last-block pointers coincide, and
+the **in-place** one-block case behind `C1` and `C1u`: the block is both input
+and last, and the eight words are written over the key. For each short kernel it
+checks both 16-byte (`trunc16`) and 32-byte outputs for all symbolic inputs,
+keys, 64-bit counters, flags, and block lengths, and checks both compiled
+`compress_one_at_le32` shims (`OUT = 16` and `OUT = 32`) across all 33 input
+lengths `0..=32` (strict input bounds, zero padding, kernel dispatch, arguments,
+writeback, and AAPCS64 callee-saved registers), discharging `OneBlock.Short`
+under `--guarantee`.
 
 **How the two proofs meet.** The [kernel prover](../prove_hybrid.py) takes
 its reference calculation from [16 rows](../c1.py), one per block count.
