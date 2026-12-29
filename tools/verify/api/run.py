@@ -499,6 +499,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--guarantee', action='store_true',
                         help='after the proofs, list each C2SP result for a public function and what it still assumes')
     parser.add_argument('--require-closed', action='store_true', help='with --guarantee, fail while any result has an assumed premise')
+    parser.add_argument('--coverage', action='store_true',
+                        help='after the proofs, run check_public_coverage.py --run-rustdoc --proof-out against the freshly replayed exports')
     args = parser.parse_args(argv)
     suites = resolve_suites(args.suite)
     chunks = {}
@@ -510,6 +512,15 @@ def main(argv: list[str] | None = None) -> int:
         parser.error('--require-closed needs --guarantee')
     if args.guarantee and (args.bootstrap_only or not any(SUITES[s][0] == 'check.py' for s in suites)):
         parser.error('--guarantee requires a run including the aarch64 suite')
+    if args.coverage:
+        if args.bootstrap_only:
+            parser.error('--coverage cannot be combined with --bootstrap-only')
+        sys.path.insert(0, str(API))
+        import check_public_coverage
+        needed = {e.suite for e in check_public_coverage.PUBLIC_API_COVERAGE.values()}
+        missing = sorted(needed - set(suites))
+        if missing:
+            parser.error(f'--coverage requires a run including all contributing suites (missing {missing})')
 
     tc_dir = args.toolchain_dir.expanduser().resolve()
     tc_dir.mkdir(parents=True, exist_ok=True)
@@ -561,6 +572,18 @@ def main(argv: list[str] | None = None) -> int:
             # Per suite: the archive check of one target says nothing about another.
             ran = {suite: {'arm-chunk'} if suite in chunks else set() for suite in suites}
             guarantee.main(out_dir, suites, ran, SUITES, args.require_closed)
+        if args.coverage:
+            subprocess.run(
+                [
+                    sys.executable, '-I', '-B', str(API / 'check_public_coverage.py'),
+                    '--run-rustdoc',
+                    '--cargo-home', str(cargo_home),
+                    '--proof-out', str(out_dir),
+                ],
+                env=env,
+                check=True,
+                timeout=600,
+            )
         print(f"[verify] ALL {len(results)} suite(s) PASSED (dev + release + leanchecker + leanchecker-paranoid).")
         return 0
     finally:

@@ -292,6 +292,97 @@ class ApiRunnerTests(unittest.TestCase):
             self.assertEqual(sizes, [3, 3, 3, 3, 3, 2, 1])
             self.assertEqual(list(root.iterdir()), [])
 
+    def test_weekly_coverage_keeps_control_discard_and_passes_live_exports(self):
+        # Weekly CI invokes `--suite all --jobs 1 --arm-chunk --guarantee --coverage --controls`
+        # without `--out-dir`: controls MUST discard each workspace (`discard=True`) while
+        # `check_public_coverage.py` receives the live temporary `--proof-out` BEFORE cleanup.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            seen_ctrl = []
+            cov_calls = []
+
+            def reject(folder):
+                folder.mkdir()
+                seen_ctrl.append(folder)
+
+            def fake_subproc(cmd, **kwargs):
+                if any("check_public_coverage.py" in str(a) for a in cmd):
+                    po = Path(cmd[cmd.index("--proof-out") + 1])
+                    cov_calls.append((list(cmd), po.is_dir(), [p.exists() for p in seen_ctrl]))
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with ExitStack() as stack:
+                for name, value in (
+                    ("host_key", ("Linux", "x86_64")),
+                    ("ensure_rust_toolchain", None),
+                    ("ensure_lean", root),
+                    ("ensure_aeneas", root),
+                    ("ensure_cargo_cache", None),
+                    ("ensure_gnu_timeout", None),
+                    ("run_suite", ("aarch64", 0.0, {"dev": "d", "release": "r"})),
+                ):
+                    stack.enter_context(patch.object(api_run, name, return_value=value))
+                run_ctrl = stack.enter_context(patch.object(api_run, "run_controls", wraps=api_run.run_controls))
+                stack.enter_context(
+                    patch.object(api_run, "control_tasks", lambda out: [("probe/case", reject, out / "case", ())])
+                )
+                stack.enter_context(patch.object(api_run.subprocess, "run", side_effect=fake_subproc))
+                stack.enter_context(patch.dict(sys.modules, {"guarantee": type("G", (), {"main": staticmethod(lambda *a, **k: None)})()}))
+                stack.enter_context(redirect_stdout(StringIO()))
+                rc = api_run.main([
+                    "--toolchain-dir", str(root),
+                    "--suite", "all",
+                    "--jobs", "1",
+                    "--arm-chunk",
+                    "--guarantee",
+                    "--coverage",
+                    "--controls",
+                ])
+                self.assertEqual(rc, 0)
+                self.assertTrue(run_ctrl.call_args.kwargs["discard"])
+                self.assertEqual(len(seen_ctrl), 1)
+                self.assertFalse(seen_ctrl[0].exists())
+                self.assertEqual(len(cov_calls), 1)
+                cmd, out_existed, ctrl_existed = cov_calls[0]
+                self.assertIn("--run-rustdoc", cmd)
+                self.assertTrue(out_existed)
+                self.assertEqual(ctrl_existed, [False])
+                # After main() returns, temporary out_dir has been cleaned up.
+                po_after = Path(cmd[cmd.index("--proof-out") + 1])
+                self.assertFalse(po_after.exists())
+
+    def test_coverage_rejects_partial_suites_bootstrap_only_and_subprocess_failure(self):
+        from contextlib import redirect_stderr
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as cm1:
+            api_run.main(["--coverage", "--bootstrap-only"])
+        self.assertEqual(cm1.exception.code, 2)
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as cm2:
+            api_run.main(["--coverage", "--suite", "hex"])
+        self.assertEqual(cm2.exception.code, 2)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with ExitStack() as stack:
+                for name, value in (
+                    ("host_key", ("Linux", "x86_64")),
+                    ("ensure_rust_toolchain", None),
+                    ("ensure_lean", root),
+                    ("ensure_aeneas", root),
+                    ("ensure_cargo_cache", None),
+                    ("ensure_gnu_timeout", None),
+                    ("run_suite", ("aarch64", 0.0, {"dev": "d", "release": "r"})),
+                ):
+                    stack.enter_context(patch.object(api_run, name, return_value=value))
+                stack.enter_context(
+                    patch.object(
+                        api_run.subprocess,
+                        "run",
+                        side_effect=subprocess.CalledProcessError(1, ["check_public_coverage.py"]),
+                    )
+                )
+                stack.enter_context(redirect_stdout(StringIO()))
+                with self.assertRaises(subprocess.CalledProcessError):
+                    api_run.main(["--toolchain-dir", str(root), "--suite", "all", "--jobs", "1", "--coverage"])
+
     def test_stdio_refuses_other_targets_before_creating_output(self):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "new"
