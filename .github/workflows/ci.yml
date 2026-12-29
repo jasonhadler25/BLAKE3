@@ -845,6 +845,7 @@ jobs:
         echo "=== tools/verify ==="
         PYTHONPATH="$RUNNER_TEMP/z3" ${{ matrix.python }} -W default -m unittest discover -s tools/verify -t tools/verify -p 'test_*.py' -v
         ${{ matrix.python }} -W default tools/unsafe_reasons.py
+        ${{ matrix.python }} -W default -I -B tools/verify/scorecard.py --check
 
   # Zero-Rust C99 + Z3-proved ASM SUPERCOP export hygiene: deterministic bundle
   # layout, KATs, overlap safety, zero IFUNC/constructors/namespace leaks, and
