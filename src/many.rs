@@ -71,48 +71,29 @@ pub(crate) fn packed(len: usize, slot: usize) -> bool {
     matches!(len, 16 | 32) && slot == len
 }
 
-/// `outputs[i] = hash(part.bytes()[i * part.slot()..][..part.message_len()])`
-/// for every message in the checked [`Part`](crate::throughput::Part), in the
-/// mode of `key` and `flags` (IV and 0 for plain hashing), on `platform`:
-/// messages of up to a chunk go to the kernels TABLE at a time, 2 to 15 chunks
-/// side by side on SME2, others through the one-message path. Requires one
-/// output per message in `part` (`part.len() == outputs.len()`).
-pub fn hash_many_on(part: crate::throughput::Part<'_>, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], platform: Platform) {
-    let (input, len, slot) = (part.bytes(), part.message_len(), part.slot());
-    // One-block messages first, on the path they took before slots (a
-    // shared entry cost 64 B x 3 7% in the regression check).
-    if len == BLOCK_LEN && outputs.len() >= 2 {
-        crate::ran(crate::Ran::BlockRun);
-        assert_slots(input, len, slot, outputs.len());
-        #[cfg(target_arch = "x86_64")]
-        if matches!(platform, Platform::AVX512) && outputs.len() >= 16 {
-            return hash_run_packed64(input, key, flags, outputs, platform);
-        }
-        // Non-Apple AArch64 NEON (`!apple_cores()`, e.g. AmpereOne/Neoverse)
-        // has no SME2 turn contention and wins cleanly from 11 messages upward
-        // (-9.6%..-13.2%). On Apple Silicon (`apple_cores()`), `hash_run`
-        // already uses Apple-tuned FEAT_SHA3 `eor3` plans alongside `Sme2Turn`
-        // / `Pipeline` (`neon_p11_packed64` caused +17% on `shared-os|LentBatches|64`
-        // and +23% on `solo|ContinuousBatches|16384` on Apple M6).
-        #[cfg(target_arch = "aarch64")]
-        if matches!(platform, Platform::NEON) && !crate::neon_hybrid::apple_cores() && outputs.len() >= 11 {
-            return hash_run_packed64(input, key, flags, outputs, platform);
-        }
-        for (messages, digests) in input.chunks(BLOCK_LEN * TABLE).zip(outputs.chunks_mut(TABLE)) {
-            let _ = hash_run(messages, key, flags, digests, platform);
-        }
-        return;
+#[inline(always)]
+fn hash_many_block_run_checked(input: &[u8], key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], platform: Platform) {
+    #[cfg(target_arch = "x86_64")]
+    if matches!(platform, Platform::AVX512) && outputs.len() >= 16 {
+        return hash_run_packed64(input, key, flags, outputs, platform);
     }
-    assert_slots(input, len, slot, outputs.len());
-    // Empty and single-message batches finish directly without checking packed
-    // SIMD group paths, empty-message fill, or out-of-line multi-chunk dispatch.
-    if outputs.len() <= 1 {
-        if let Some(first) = outputs.first_mut() {
-            crate::ran(crate::Ran::MessageAlone);
-            *first = *crate::hash_serial_on(&input[..len], key, flags, platform).as_bytes();
-        }
-        return;
+    // Non-Apple AArch64 NEON (`!apple_cores()`, e.g. AmpereOne/Neoverse)
+    // has no SME2 turn contention and wins cleanly from 11 messages upward
+    // (-9.6%..-13.2%). On Apple Silicon (`apple_cores()`), `hash_run`
+    // already uses Apple-tuned FEAT_SHA3 `eor3` plans alongside `Sme2Turn`
+    // / `Pipeline` (`neon_p11_packed64` caused +17% on `shared-os|LentBatches|64`
+    // and +23% on `solo|ContinuousBatches|16384` on Apple M6).
+    #[cfg(target_arch = "aarch64")]
+    if matches!(platform, Platform::NEON) && !crate::neon_hybrid::apple_cores() && outputs.len() >= 11 {
+        return hash_run_packed64(input, key, flags, outputs, platform);
     }
+    for (messages, digests) in input.chunks(BLOCK_LEN * TABLE).zip(outputs.chunks_mut(TABLE)) {
+        let _ = hash_run(messages, key, flags, digests, platform);
+    }
+}
+
+#[inline(always)]
+fn hash_many_multi_checked(input: &[u8], len: usize, slot: usize, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], platform: Platform) {
     if packed(len, slot) {
         return hash_packed(input, len, key, flags, outputs, platform);
     }
@@ -168,6 +149,35 @@ pub fn hash_many_on(part: crate::throughput::Part<'_>, key: &CVWords, flags: u8,
             *digest = *crate::hash_serial_on(&messages[j * slot..][..len], key, flags, platform).as_bytes();
         }
     }
+}
+
+/// `outputs[i] = hash(part.bytes()[i * part.slot()..][..part.message_len()])`
+/// for every message in the checked [`Part`](crate::throughput::Part), in the
+/// mode of `key` and `flags` (IV and 0 for plain hashing), on `platform`:
+/// messages of up to a chunk go to the kernels TABLE at a time, 2 to 15 chunks
+/// side by side on SME2, others through the one-message path. Requires one
+/// output per message in `part` (`part.len() == outputs.len()`).
+pub fn hash_many_on(part: crate::throughput::Part<'_>, key: &CVWords, flags: u8, outputs: &mut [[u8; OUT_LEN]], platform: Platform) {
+    let (input, len, slot) = (part.bytes(), part.message_len(), part.slot());
+    // One-block messages first, on the path they took before slots (a
+    // shared entry cost 64 B x 3 7% in the regression check).
+    if len == BLOCK_LEN && outputs.len() >= 2 {
+        crate::ran(crate::Ran::BlockRun);
+        assert_slots(input, len, slot, outputs.len());
+        hash_many_block_run_checked(input, key, flags, outputs, platform);
+        return;
+    }
+    assert_slots(input, len, slot, outputs.len());
+    // Empty and single-message batches finish directly without checking packed
+    // SIMD group paths, empty-message fill, or out-of-line multi-chunk dispatch.
+    if outputs.len() <= 1 {
+        if let Some(first) = outputs.first_mut() {
+            crate::ran(crate::Ran::MessageAlone);
+            *first = *crate::hash_serial_on(&input[..len], key, flags, platform).as_bytes();
+        }
+        return;
+    }
+    hash_many_multi_checked(input, len, slot, key, flags, outputs, platform);
 }
 
 #[cfg(target_arch = "x86_64")]

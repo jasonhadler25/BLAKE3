@@ -88,6 +88,7 @@ SUITES: dict[str, tuple[str, ...]] = {
     "merkle": ("merkle_check.py",),
     "hex": ("hex_check.py",),
     "output": ("output_check.py",),
+    "core_complete": ("core_complete_check.py",),
     "stdio": ("stdio_check.py",),
     "x86_scalar": ("x86_scalar_check.py", "x86_64-unknown-linux-gnu"),
 }
@@ -419,6 +420,8 @@ def control_tasks(out_dir: Path):
     for name in resolve_suites("all"):
         prefix = SUITES[name][0].removesuffix("check.py")
         controls = import_module(prefix + "controls")
+        if hasattr(controls, "validate_case_inventory"):
+            controls.validate_case_inventory()
         group = prefix.rstrip("_") or "aarch64"
         root = out_dir / f"controls-{group}"
         root.mkdir()

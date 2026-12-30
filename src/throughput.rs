@@ -1037,61 +1037,103 @@ impl TreeHasher {
     /// ```
     #[inline]
     pub fn hash_slices(&self, slices: &[&[u8]]) -> Hash {
-        let mut total = 0usize;
-        let mut overflow = false;
-        let mut i = 0usize;
-        while i < slices.len() {
-            match total.checked_add(slices[i].len()) {
-                Some(sum) => total = sum,
-                None => {
-                    overflow = true;
-                    break;
-                }
+        if let Some(total) = Self::slices_total_len(slices) {
+            if total <= crate::BLOCK_LEN {
+                let mut buf = [0u8; crate::BLOCK_LEN];
+                Self::copy_slices_into(slices, &mut buf, 0);
+                return self.hash(&buf[..total]);
             }
-            i += 1;
-        }
-        if !overflow && total <= crate::BLOCK_LEN {
-            let mut buf = [0u8; crate::BLOCK_LEN];
-            let mut off = 0usize;
-            let mut j = 0usize;
-            while j < slices.len() {
-                let s = slices[j];
-                let end = off + s.len();
-                buf[off..end].copy_from_slice(s);
-                off = end;
-                j += 1;
+            if total <= CHUNK_LEN {
+                return self.hash_slices_chunk(slices, total);
             }
-            return self.hash(&buf[..total]);
-        }
-        if !overflow && total <= CHUNK_LEN {
-            return self.hash_slices_chunk(slices, total);
         }
         self.hash_slices_long(slices)
+    }
+
+    /// Maximum slice count processed in one tail-recursive pass before balanced
+    /// splitting. In release builds LLVM lowers the tail-recursive passes to
+    /// flat loops with constant stack space; in unoptimized debug builds (with
+    /// no tail-call elimination) this keeps worst-case stack depth bounded to
+    /// `<= 64 + log2(n)` frames (~25 KiB even at maximum addressable length,
+    /// well within 128 KiB–512 KiB worker stacks).
+    const SLICES_LINEAR_LIMIT: usize = 64;
+
+    /// Tail-recursive checked sum of slice lengths into `out`.
+    fn slices_total_len_tco(slices: &[&[u8]], acc: usize, out: &mut usize) -> bool {
+        let Some((first, rest)) = slices.split_first() else {
+            *out = acc;
+            return true;
+        };
+        let Some(sum) = acc.checked_add(first.len()) else {
+            return false;
+        };
+        Self::slices_total_len_tco(rest, sum, out)
+    }
+
+    /// Checked sum of slice lengths (`None` on `usize` overflow).
+    #[inline]
+    fn slices_total_len(slices: &[&[u8]]) -> Option<usize> {
+        if slices.len() <= Self::SLICES_LINEAR_LIMIT {
+            let mut total = 0usize;
+            return if Self::slices_total_len_tco(slices, 0, &mut total) { Some(total) } else { None };
+        }
+        let (lo, hi) = slices.split_at(slices.len() / 2);
+        Self::slices_total_len(lo)?.checked_add(Self::slices_total_len(hi)?)
+    }
+
+    /// Tail-recursive copy of `slices` in order into `buf[off..]`.
+    fn copy_slices_tco(slices: &[&[u8]], buf: &mut [u8], off: usize) -> usize {
+        let Some((first, rest)) = slices.split_first() else {
+            return off;
+        };
+        let end = off + first.len();
+        buf[off..end].copy_from_slice(first);
+        Self::copy_slices_tco(rest, buf, end)
+    }
+
+    /// Copy `slices` in order into `buf[off..]`, returning the end offset.
+    #[inline]
+    fn copy_slices_into(slices: &[&[u8]], buf: &mut [u8], off: usize) -> usize {
+        if slices.len() <= Self::SLICES_LINEAR_LIMIT {
+            return Self::copy_slices_tco(slices, buf, off);
+        }
+        let (lo, hi) = slices.split_at(slices.len() / 2);
+        let mid = Self::copy_slices_into(lo, buf, off);
+        Self::copy_slices_into(hi, buf, mid)
+    }
+
+    /// Tail-recursive streaming feed of `slices` in order into `h`.
+    fn feed_slices_tco(slices: &[&[u8]], h: &mut crate::convenience::Hasher) {
+        let Some((first, rest)) = slices.split_first() else {
+            return;
+        };
+        h.update(first);
+        Self::feed_slices_tco(rest, h);
+    }
+
+    /// Feed `slices` in order into `h`.
+    #[inline]
+    fn feed_slices_into(slices: &[&[u8]], h: &mut crate::convenience::Hasher) {
+        if slices.len() <= Self::SLICES_LINEAR_LIMIT {
+            Self::feed_slices_tco(slices, h);
+            return;
+        }
+        let (lo, hi) = slices.split_at(slices.len() / 2);
+        Self::feed_slices_into(lo, h);
+        Self::feed_slices_into(hi, h);
     }
 
     #[inline(never)]
     fn hash_slices_chunk(&self, slices: &[&[u8]], total: usize) -> Hash {
         let mut buf = [0u8; CHUNK_LEN];
-        let mut off = 0usize;
-        let mut j = 0usize;
-        while j < slices.len() {
-            let s = slices[j];
-            let end = off + s.len();
-            buf[off..end].copy_from_slice(s);
-            off = end;
-            j += 1;
-        }
+        Self::copy_slices_into(slices, &mut buf, 0);
         self.hash(&buf[..total])
     }
 
     #[inline(never)]
     fn hash_slices_long(&self, slices: &[&[u8]]) -> Hash {
         let mut h = self.hasher();
-        let mut j = 0usize;
-        while j < slices.len() {
-            h.update(slices[j]);
-            j += 1;
-        }
+        Self::feed_slices_into(slices, &mut h);
         h.finalize()
     }
 
@@ -1345,6 +1387,16 @@ impl TreeHasher {
         LastCv { value: self.bare_parent_cv(&left.value, &right.value), first_chunk: index << level, len: (CHUNK << level) + right.len }
     }
 
+    /// View a fully initialized `MaybeUninit<Cv>` slice as `&mut [Cv]`.
+    ///
+    /// # Safety
+    /// Every element of `out` must be initialized.
+    #[inline(always)]
+    unsafe fn assume_init_cvs_mut(out: &mut [core::mem::MaybeUninit<Cv>]) -> &mut [Cv] {
+        // Sound: caller guarantees every element of `out` is initialized; `MaybeUninit<Cv>` is transparent.
+        unsafe { core::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<Cv>(), out.len()) }
+    }
+
     /// A layer of parents: writes the parent of `children[2 * i]` and
     /// `children[2 * i + 1]` into `out[i]` side by side in the CPU's lanes,
     /// returning the initialized slice `&mut [Cv]`.
@@ -1360,34 +1412,46 @@ impl TreeHasher {
     pub fn parent_cvs<'a>(&self, children: &[Cv], out: &'a mut [core::mem::MaybeUninit<Cv>]) -> &'a mut [Cv] {
         assert_eq!(children.len() % 2, 0, "parents take their children in pairs");
         assert_eq!(out.len(), children.len() / 2, "one parent per pair of children");
-        let Some(first) = children.first() else { return &mut [] };
-        let base = first.place.get();
-        assert!(base & 1 == 0, "the first child is at an odd index: {first:?}");
-        for (k, child) in children.iter().enumerate() {
-            assert!(child.place.get() == base + k as u64, "child {k} is not the next subtree of its size: {child:?}");
-        }
-        // The kernels read bare values side by side: gather, hash, label.
-        // 32 children are the widest kernel's two rounds, and the two
-        // arrays are 1.5 KiB of the stack.
-        const PAIRS: usize = 16;
-        // Take the shared accelerator's turn once for an eligible layer
-        // (32 children = 16 pairs or more: one full SME2 parent group).
-        let turn = self.turn_if(children.len() >= 32);
-        let platform = turn.platform();
-        let mut values = [[0u8; OUT_LEN]; 2 * PAIRS];
-        let mut parents = [[0u8; OUT_LEN]; PAIRS];
-        for (children, out) in children.chunks(2 * PAIRS).zip(out.chunks_mut(PAIRS)) {
-            for (value, child) in values.iter_mut().zip(children) {
-                *value = child.value;
+        if let Some(first) = children.first() {
+            let base = first.place.get();
+            assert!(base & 1 == 0, "the first child is at an odd index: {first:?}");
+            for (k, child) in children.iter().enumerate() {
+                assert!(child.place.get() == base + k as u64, "child {k} is not the next subtree of its size: {child:?}");
             }
-            self.bare_parent_cvs_on(platform, &values[..children.len()], &mut parents[..out.len()]);
-            for (i, parent) in out.iter_mut().enumerate() {
-                parent.write(Cv { value: parents[i], place: parent_place(children[2 * i].place) });
+            // The kernels read bare values side by side: gather, hash, label.
+            // 32 children are the widest kernel's two rounds, and the two
+            // arrays are 1.5 KiB of the stack.
+            const PAIRS: usize = 16;
+            // Take the shared accelerator's turn once for an eligible layer
+            // (32 children = 16 pairs or more: one full SME2 parent group).
+            let turn = self.turn_if(children.len() >= 32);
+            let platform = turn.platform();
+            let mut values = [[0u8; OUT_LEN]; 2 * PAIRS];
+            let mut parents = [[0u8; OUT_LEN]; PAIRS];
+            let mut c_off = 0usize;
+            while c_off < children.len() {
+                let c_end = (c_off + 2 * PAIRS).min(children.len());
+                let c_len = c_end - c_off;
+                let p_off = c_off / 2;
+                let p_len = c_len / 2;
+                let mut i = 0usize;
+                while i < c_len {
+                    values[i] = children[c_off + i].value;
+                    i += 1;
+                }
+                self.bare_parent_cvs_on(platform, &values[..c_len], &mut parents[..p_len]);
+                let mut j = 0usize;
+                while j < p_len {
+                    out[p_off + j].write(Cv { value: parents[j], place: parent_place(children[c_off + 2 * j].place) });
+                    j += 1;
+                }
+                c_off = c_end;
             }
         }
-        // Sound: `out.len() == children.len() / 2` and every element of `out` was
-        // initialized by `parent.write(...)` in the loop above.
-        unsafe { core::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<Cv>(), out.len()) }
+        // Sound: `out.len() == children.len() / 2` and every element `out[p_off + j]`
+        // was initialized across the disjoint windows covering `0..out.len()` above
+        // (vacuously so when `children.is_empty()` and `out.is_empty()`).
+        unsafe { Self::assume_init_cvs_mut(out) }
     }
 
     /// The root's two children, checked: `left` begins the message,

@@ -2227,3 +2227,40 @@ mod prefetch_counts {
         }
     }
 }
+
+/// Regression check for stack safety of `TreeHasher::hash_slices` and
+/// `throughput::update_each` on a 512 KiB worker stack (including in
+/// unoptimized builds where tail-call elimination does not run).
+#[test]
+fn small_stack_hash_slices_and_update_each() {
+    crate::initialize();
+    const STACK: usize = 512 * 1024;
+    let empty_slices: std::vec::Vec<&'static [u8]> = std::vec![&[][..]; 4096];
+    let h = std::thread::Builder::new()
+        .stack_size(STACK)
+        .spawn(move || crate::throughput::TreeHasher::new(crate::Mode::Plain).hash_slices(&empty_slices))
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(h, crate::convenience::hash(&[]));
+
+    let one_byte_slices: std::vec::Vec<&'static [u8]> = std::vec![b"x"; 4096];
+    let h = std::thread::Builder::new()
+        .stack_size(STACK)
+        .spawn(move || crate::throughput::TreeHasher::new(crate::Mode::Plain).hash_slices(&one_byte_slices))
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(h, crate::convenience::hash(&std::vec![b'x'; 4096]));
+
+    let pieces: std::vec::Vec<(usize, &'static [u8])> = std::vec![(0, &[][..]); 4096];
+    std::thread::Builder::new()
+        .stack_size(STACK)
+        .spawn(move || {
+            let mut hs = [crate::convenience::Hasher::new(crate::Mode::Plain)];
+            crate::throughput::update_each(&mut hs, &pieces);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

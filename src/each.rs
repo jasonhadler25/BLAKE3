@@ -124,35 +124,55 @@ pub fn finalize_each<H: core::borrow::BorrowMut<Hasher>>(hashers: &mut [H], out:
         h.reset();
         return;
     }
-    // Delegate multi-hasher batching in 128-slot windows to one non-generic
-    // out-of-line architecture helper so empty/singleton calls stay small and
-    // generic `H` never duplicates the SIMD batching code.
+    // Delegate multi-hasher batching in 128-slot windows to one helper so
+    // empty/singleton calls stay small and generic `H` stays concise.
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    {
-        use crate::output_common::FINALIZE_BATCH;
-        use core::mem::MaybeUninit;
-        #[cfg(all(test, target_arch = "x86_64"))]
-        let mut counted_output_turn = false;
-        for (h_chunk, o_chunk) in hashers.chunks_mut(FINALIZE_BATCH).zip(out.chunks_mut(FINALIZE_BATCH)) {
-            let n = h_chunk.len();
-            let mut refs: [MaybeUninit<&mut Hasher>; FINALIZE_BATCH] = [const { MaybeUninit::uninit() }; FINALIZE_BATCH];
-            for (slot, item) in refs[..n].iter_mut().zip(h_chunk.iter_mut()) {
-                slot.write(item.borrow_mut());
-            }
-            // Sound: every slot in `refs[..n]` was initialized above with a unique `&mut Hasher`
-            // borrowed from `h_chunk`, and `refs_slice` does not outlive `h_chunk`.
-            let refs_slice = unsafe { core::slice::from_raw_parts_mut(refs.as_mut_ptr().cast::<&mut Hasher>(), n) };
-            #[cfg(all(test, target_arch = "x86_64"))]
-            crate::ffi_output::finalize_each_window(refs_slice, o_chunk, &mut counted_output_turn);
-            #[cfg(not(all(test, target_arch = "x86_64")))]
-            crate::ffi_output::finalize_each_window(refs_slice, o_chunk);
-        }
-    }
+    finalize_each_windows(hashers, out);
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     for (item, digest) in hashers.iter_mut().zip(out) {
         let h = item.borrow_mut();
         *digest = *h.take_root_hash().as_bytes();
         h.reset();
+    }
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[inline(always)]
+fn finalize_each_one_window<H: core::borrow::BorrowMut<Hasher>>(
+    h_chunk: &mut [H],
+    o_chunk: &mut [[u8; OUT_LEN]],
+    #[cfg(all(test, target_arch = "x86_64"))] counted_output_turn: &mut bool,
+) {
+    use crate::output_common::FINALIZE_BATCH;
+    use core::mem::MaybeUninit;
+    let n = h_chunk.len();
+    let mut refs: [MaybeUninit<&mut Hasher>; FINALIZE_BATCH] = [const { MaybeUninit::uninit() }; FINALIZE_BATCH];
+    for (slot, item) in refs[..n].iter_mut().zip(h_chunk.iter_mut()) {
+        slot.write(item.borrow_mut());
+    }
+    // Sound: every slot in `refs[..n]` was initialized above with a unique `&mut Hasher`
+    // borrowed from `h_chunk`, and `refs_slice` does not outlive `h_chunk`.
+    let refs_slice = unsafe { core::slice::from_raw_parts_mut(refs.as_mut_ptr().cast::<&mut Hasher>(), n) };
+    #[cfg(all(test, target_arch = "x86_64"))]
+    crate::ffi_output::finalize_each_window(refs_slice, o_chunk, counted_output_turn);
+    #[cfg(not(all(test, target_arch = "x86_64")))]
+    crate::ffi_output::finalize_each_window(refs_slice, o_chunk);
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn finalize_each_windows<H: core::borrow::BorrowMut<Hasher>>(hashers: &mut [H], out: &mut [[u8; OUT_LEN]]) {
+    use crate::output_common::FINALIZE_BATCH;
+    #[cfg(all(test, target_arch = "x86_64"))]
+    let mut counted_output_turn = false;
+    let mut off = 0usize;
+    while off < hashers.len() {
+        let n = (hashers.len() - off).min(FINALIZE_BATCH);
+        let end = off + n;
+        #[cfg(all(test, target_arch = "x86_64"))]
+        finalize_each_one_window(&mut hashers[off..end], &mut out[off..end], &mut counted_output_turn);
+        #[cfg(not(all(test, target_arch = "x86_64")))]
+        finalize_each_one_window(&mut hashers[off..end], &mut out[off..end]);
+        off = end;
     }
 }
 
@@ -256,6 +276,31 @@ fn commit_held_groups(hashers: &mut [Hasher], held: &[usize], pairs: &[[u8; OUT_
     }
 }
 
+/// Maximum piece count checked in one tail-recursive pass before balanced
+/// splitting. In release builds LLVM lowers `check_piece_indices_tco` to a
+/// flat loop; in unoptimized debug builds this keeps worst-case stack depth
+/// bounded to `<= 64 + log2(n)` frames (~25 KiB even at maximum addressable
+/// length, well within 128 KiB–512 KiB worker stacks).
+const PIECES_LINEAR_LIMIT: usize = 64;
+
+fn check_piece_indices_tco(pieces: &[(usize, &[u8])], hashers_len: usize) {
+    let Some((&(i, _), rest)) = pieces.split_first() else {
+        return;
+    };
+    assert!(i < hashers_len, "update_each piece index {i} out of bounds for {hashers_len} hashers");
+    check_piece_indices_tco(rest, hashers_len);
+}
+
+fn check_piece_indices(pieces: &[(usize, &[u8])], hashers_len: usize) {
+    if pieces.len() <= PIECES_LINEAR_LIMIT {
+        check_piece_indices_tco(pieces, hashers_len);
+        return;
+    }
+    let (lo, hi) = pieces.split_at(pieces.len() / 2);
+    check_piece_indices(lo, hashers_len);
+    check_piece_indices(hi, hashers_len);
+}
+
 /// A turn of pieces for many hashers, in caller order: each piece
 /// gathered into its hasher's stage; a stage that fills a whole group is
 /// held, and its hasher's later bytes (the rest of that piece, and its
@@ -270,10 +315,12 @@ fn commit_held_groups(hashers: &mut [Hasher], held: &[usize], pairs: &[[u8; OUT_
 /// is not held has no earlier bytes waiting, and takes its piece now. Both
 /// lists live on the stack: a turn allocates nothing.
 fn update_turn(hashers: &mut [Hasher], pieces: &[(usize, &[u8])]) {
-    let hashers_len = hashers.len();
-    for &(i, _) in pieces {
-        assert!(i < hashers_len, "update_each piece index {i} out of bounds for {hashers_len} hashers");
-    }
+    check_piece_indices(pieces, hashers.len());
+    update_turn_checked(hashers, pieces);
+}
+
+#[inline(always)]
+fn update_turn_checked(hashers: &mut [Hasher], pieces: &[(usize, &[u8])]) {
     // All piece indices were validated above; any panic once mutation begins
     // (e.g., mid-batch 2^64 - 1 length overflow after earlier pieces updated)
     // terminates immediately via `fail_stop` even under `panic = "unwind"`.

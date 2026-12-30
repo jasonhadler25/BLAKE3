@@ -29,16 +29,45 @@ impl Block {
     /// A block of zeros.
     pub const ZERO: Block = Block([0; BLOCK_LEN]);
 
-    /// The blocks' bytes, in order.
-    pub fn bytes(blocks: &[Block]) -> &[u8] {
+    /// Reinterpret `blocks` as its `blocks.len() * BLOCK_LEN` contiguous bytes.
+    #[inline(always)]
+    fn blocks_as_bytes_raw(blocks: &[Block]) -> &[u8] {
         // Sound: a Block is 64 bytes with no padding, and u8 needs no alignment.
         unsafe { core::slice::from_raw_parts(blocks.as_ptr().cast(), blocks.len() * BLOCK_LEN) }
     }
 
+    /// Reinterpret `blocks` as its `blocks.len() * BLOCK_LEN` contiguous mutable bytes.
+    #[inline(always)]
+    fn blocks_as_bytes_mut_raw(blocks: &mut [Block]) -> &mut [u8] {
+        // Sound: as in `blocks_as_bytes_raw`, and the borrow is exclusive.
+        unsafe { core::slice::from_raw_parts_mut(blocks.as_mut_ptr().cast(), blocks.len() * BLOCK_LEN) }
+    }
+
+    /// Alignment offset of `bytes` to a `BLOCK_LEN` (64-byte) boundary.
+    #[inline(always)]
+    fn bytes_align_offset(bytes: &[u8]) -> usize {
+        bytes.as_ptr().align_offset(BLOCK_LEN)
+    }
+
+    /// Reinterpret a 64-byte-aligned whole-block slice `bytes` as `&[Block]`.
+    ///
+    /// # Safety
+    /// `bytes.as_ptr()` must be 64-byte aligned and `bytes.len()` must be a
+    /// multiple of `BLOCK_LEN`.
+    #[inline(always)]
+    unsafe fn bytes_as_blocks_raw(bytes: &[u8]) -> &[Block] {
+        // Sound: caller checked 64-byte alignment and whole-block length; Block has no padding.
+        unsafe { core::slice::from_raw_parts(bytes.as_ptr().cast(), bytes.len() / BLOCK_LEN) }
+    }
+
+    /// The blocks' bytes, in order.
+    pub fn bytes(blocks: &[Block]) -> &[u8] {
+        Self::blocks_as_bytes_raw(blocks)
+    }
+
     /// The blocks' bytes, in order, for writing.
     pub fn bytes_mut(blocks: &mut [Block]) -> &mut [u8] {
-        // Sound: as in bytes, and the borrow is exclusive.
-        unsafe { core::slice::from_raw_parts_mut(blocks.as_mut_ptr().cast(), blocks.len() * BLOCK_LEN) }
+        Self::blocks_as_bytes_mut_raw(blocks)
     }
 
     /// `bytes` as blocks, without a copy, when they start on a 64-byte
@@ -49,11 +78,11 @@ impl Block {
         if bytes.is_empty() {
             return Some(&[]);
         }
-        if bytes.as_ptr().align_offset(BLOCK_LEN) != 0 || bytes.len() % BLOCK_LEN != 0 {
+        if Self::bytes_align_offset(bytes) != 0 || bytes.len() % BLOCK_LEN != 0 {
             return None;
         }
         // Sound: aligned and whole blocks, just checked; Block has no padding.
-        Some(unsafe { core::slice::from_raw_parts(bytes.as_ptr().cast(), bytes.len() / BLOCK_LEN) })
+        Some(unsafe { Self::bytes_as_blocks_raw(bytes) })
     }
 }
 
@@ -188,7 +217,7 @@ impl<'a> Blocks<'a> {
     #[inline]
     pub fn from_bytes_zero_padded(bytes: &'a [u8], len: usize) -> Option<Self> {
         if len == 0 {
-            return Some(Self::EMPTY);
+            return Some(Self::from_parts(&[], 0));
         }
         let used_bytes = len.checked_next_multiple_of(BLOCK_LEN)?;
         let covered = bytes.get(..used_bytes)?;
@@ -209,6 +238,17 @@ impl<'a> Blocks<'a> {
         Self::from_parts(&blocks[..used], len)
     }
 
+    /// Recover the borrowed `&'a [Block]` slice from `ptr` and `count`.
+    ///
+    /// # Safety
+    /// `ptr` must point to at least `count` initialized, 64-byte-aligned
+    /// `Block`s valid for `'a`.
+    #[inline(always)]
+    unsafe fn nonnull_as_blocks_raw(ptr: core::ptr::NonNull<Block>, count: usize) -> &'a [Block] {
+        // Sound: caller upholds `ptr` validity and alignment for `count` blocks over `'a`.
+        unsafe { core::slice::from_raw_parts(ptr.as_ptr().cast_const(), count) }
+    }
+
     /// The active 64-byte-aligned blocks covering this message (`len.div_ceil(64)` blocks).
     #[inline(always)]
     pub fn blocks(&self) -> &'a [Block] {
@@ -218,7 +258,7 @@ impl<'a> Blocks<'a> {
         }
         // Sound: `from_parts` initialized `self.ptr` from a valid `&'a [Block]`
         // of at least `count` aligned `Block`s (`count == self.len.div_ceil(64)`).
-        unsafe { core::slice::from_raw_parts(self.ptr.as_ptr(), count) }
+        unsafe { Self::nonnull_as_blocks_raw(self.ptr, count) }
     }
 
     /// The message length in bytes.
