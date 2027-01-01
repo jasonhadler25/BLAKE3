@@ -69,7 +69,12 @@ PREMISES = {
     # `HashAll.available`: the extracted `Sme2Turn::take` returns once the flag's two operations do; see DERIVED.
     'HashAll.Available': (BUNDLE, ('HashAll.Flag',)),
     'HashAll.Flag': (STD, '`AtomicBool::load` returns some value and `AtomicBool::store` returns'),
-    'Walk.Batches': (ASSUMED, 'a premise of the theorem; read it there'),
+    'Walk.Batches': (CHECKED, ARM, 'all Arm64 chunk/parent/partial/SME2 walk kernels in the archive (`k1..k10`, `kn2, kn4..kn6, kn8`, '
+                                   '`p2..p9`, `pn2..pn10`, `q2..q9` at `1..=16` blocks, `sme2_packed64` at `tail_rem=0,3..15`, '
+                                   '`sme2_hash16_parents_512`, `sme2_hash16_chunks_512`, `sme2x2_hash_chunks_512` for groups '
+                                   '1..=2^40 plus SVL != 16 zero-write rejection) return C2SP values; compiled `PlatformKernels` '
+                                   '`chunks`, `parents`, `subtree`, and `children` shims dispatch them with exact counters, flags, '
+                                   'Merkle tree structure, workspace lease exclusivity/release, and NEON fallbacks (probe build)'),
     'Walk.Laws': (ASSUMED, 'a premise of the theorem; read it there'),
     'Backend.OpenRows': (ASSUMED, 'the x86-64 chunk batch operation, the batch worker on whole parent blocks and the '
                                   'single-chunk services return their rows'),
@@ -79,7 +84,12 @@ PREMISES = {
     'Serial.Prefetch': (CHECKED, ARM, 'compiled `prefetch_cold(len, platform, false)` returns cleanly with zero panics, '
                                       'zero non-stack writes, bounded `prfm` loops (within `.text + 512 B` stride), and preserved AAPCS64 + x18 ABI '
                                       'across all 1025..=65535 lengths, both AArch64 platforms (NEON/SME2), and all DETECTED bits (probe build)'),
-    'Tweak.Groups': (ASSUMED, 'the grouped tweak kernel returns a bounded prefix of its row'),
+    'Tweak.Groups': (CHECKED, ARM, 'all 10 packed-tweak kernels in the archive (`neon_x4_packed_tweak{16,32,64}`, '
+                                   '`neon_p11_packed_tweak{16,32,64}`, `sme2_packed_tweak{16,32,64}`, '
+                                   '`sme2_packed_tweak64_h19`) × `OUT ∈ {16,32}` return exact C2SP root prefixes for arbitrary '
+                                   'groups `0..=2^40` (with SME2 `SVL != 16` zero-write rejection); compiled '
+                                   '`hash_packed_tweak_groups<N, OUT>` shims and `packed_tweak_tail` helpers cover all '
+                                   'lengths `1..=2^40` across NEON/SME2 and accept/decline paths (probe build)'),
     'OneBlock.Short': (CHECKED, ARM, 'the AArch64 <= 32 B one-block kernels in the archive (`compress_at16`/`compress_at32`) return the requested 16- or 32-byte C2SP root prefix; `compress_one_at_le32` zero-pads and passes exact arguments for all lengths 0..=32 (probe build)'),
     'Dispatch.Laws': (ASSUMED, 'a premise of the theorem; read it there'),
     # Lean-kernel-checked assumption records defined in `Guarantee.lean` (checked directly by
@@ -87,11 +97,13 @@ PREMISES = {
     'Guarantee.CallerObligation': (BUNDLE, ('Ready',)),
     'Guarantee.StdAxioms': (BUNDLE, ('HashAll.Flag',)),
     'Guarantee.MachineChecked': (BUNDLE, ('C1', 'C1u', 'ChunkKernel.Calls false', 'ChunkKernel.Calls true',
-                                          'OneBlock.Short', 'HashAll.Pairs', 'Serial.Prefetch')),
+                                          'OneBlock.Short', 'HashAll.Pairs', 'Serial.Prefetch',
+                                          'Walk.Batches', 'Tweak.Groups')),
     'Guarantee.MachineChecked after startup': (BUNDLE, ('C1', 'C1u', 'ChunkKernel.Calls false', 'ChunkKernel.Calls true',
-                                                        'OneBlock.Short', 'HashAll.Pairs', 'Serial.Prefetch')),
-    'Guarantee.OpenAssumptions': (BUNDLE, ('Walk.Batches', 'Tweak.Groups')),
-    'Guarantee.OpenAssumptions after startup': (BUNDLE, ('Walk.Batches', 'Tweak.Groups')),
+                                                        'OneBlock.Short', 'HashAll.Pairs', 'Serial.Prefetch',
+                                                        'Walk.Batches', 'Tweak.Groups')),
+    'Guarantee.OpenAssumptions': (BUNDLE, ()),
+    'Guarantee.OpenAssumptions after startup': (BUNDLE, ()),
 }
 FAMILY = {'check.py': 'aarch64'}
 # A bundle that stands for a checked theorem: label -> (theorem, the definition its statement must name).

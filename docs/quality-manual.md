@@ -522,7 +522,13 @@ claims, 285 planted-fault controls; live inventory in
 using Charon `0.1.341` + Aeneas `nightly-2026.12.12-b89ab1e` + Rust
 `nightly-2026-11-25` + Lean `4.36.0` in both `dev` and `release` profiles with
 dual independent kernel replay (`leanchecker` and `leanchecker-paranoid`) and
-`--arm-chunk` release machine-code handoff verification. Separately,
+`--arm-chunk --guarantee --require-closed` release machine-code handoff
+verification (exiting `0` on AArch64 with all 9 kernel/dispatch premises
+discharged — 250 kernel cases from the unchanged release archive
+`libblake3_servil_core.rlib` up to `2^40` groups plus 18 compiled Rust shims in
+a separate `-Ccodegen-units=1` probe build — leaving zero open AArch64
+public-API assumptions; x86-64 retains open batch/CPU-flag assumptions).
+Separately,
 `tools/verify/check_mir_drops.py` runs the crash-only MIR Drop audit confirming
 only the two reviewed `Drop` impls (`Sme2Turn` and `Failed`) exist in
 `blake3-servil-core`. The thread pool and streaming `Pipeline` concurrency layer
@@ -671,7 +677,7 @@ python3 tools/unsafe_reasons.py              # Sound:/Debug-only: rationale audi
 python3 -I -B tools/verify/check_mir_drops.py --group standard  # crash-only MIR Drop audit (Sme2Turn & Failed only)
 
 # Layer 2 — Rust-to-C2SP Lean 4 API proofs (14 suites, 475 claims, dev + release + dual kernel replay):
-python3 -I -B tools/verify/api/run.py --suite all --jobs 4 --arm-chunk --guarantee
+python3 -I -B tools/verify/api/run.py --suite all --jobs 4 --arm-chunk --guarantee --require-closed
 # Optional 285 planted Rust fault controls (hours): add --controls
 
 # Layer 3 — Z3 symbolic assembly & machine-code kernel proofs:

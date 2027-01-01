@@ -54,8 +54,8 @@ Expanded from active `guarantee.FAMILY` drivers (`check.py (aarch64)`, **138/475
 
 | Classification | Count | Premises |
 | --- | ---: | --- |
-| Checkable against release machine code (`--arm-chunk`, CI) | **7** | `C1`, `C1u`, `ChunkKernel.Calls false`, `ChunkKernel.Calls true`, `HashAll.Pairs`, `OneBlock.Short`, `Serial.Prefetch` |
-| Open assumptions (`assumed`) | **5** | `Dispatch.Laws`, `Tweak.Groups`, `Walk.Batches`, `Walk.Laws`, `pair result` |
+| Checkable against release machine code (`--arm-chunk`, CI) | **9** | `C1`, `C1u`, `ChunkKernel.Calls false`, `ChunkKernel.Calls true`, `HashAll.Pairs`, `OneBlock.Short`, `Serial.Prefetch`, `Tweak.Groups`, `Walk.Batches` |
+| Open assumptions (`assumed`) | **3** | `Dispatch.Laws`, `Walk.Laws`, `pair result` |
 | Caller obligations (`caller`) | **1** | `Ready` |
 | Standard-library hypotheses (`std`) | **1** | `HashAll.Flag` |
 

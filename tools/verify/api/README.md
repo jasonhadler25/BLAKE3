@@ -290,11 +290,18 @@ startup word or the turn is an error. The match is by name: it does not
 compare how a hypothesis uses the constant, and it does not tell
 `ChunkKernel.Calls true` from `false`.
 
-With the chunk flag of its family, `Launch.short` is the result with nothing
-left in the caller's group or the last one: `initialize()`, then plain `hash`
-through 1,024 bytes, and `hash_with` against the specification's output for
-its mode, inside the cold-start monitor. `--require-closed` makes the command
-fail while any result has an assumed premise, so today it fails.
+With `--arm-chunk`, all 23 AArch64 public-API C2SP theorems are free of open
+kernel/dispatch assumptions: `run.py --suite aarch64 --arm-chunk --guarantee
+--require-closed` exits `0` (`0` results still rest on an assumed premise;
+`11` rest only on the caller's obligation to have called `initialize()`, and
+the full arbitrary-length entry and tweak theorems additionally record the
+standard-library `AtomicBool` reply hypothesis `HashAll.Flag`). `--require-closed`
+is AArch64-only (x86-64 retains open batch/CPU-flag assumptions); the 250 kernel
+proofs come from the unchanged release archive (with a `2^40`-group induction
+domain bound on `Tweak.Groups` and `Walk.Batches`, while Lean quantifies over
+`usize`), and the 18 compiled Rust shims are verified in a separate
+`-Ccodegen-units=1` probe build. Without `--arm-chunk`, `--require-closed` still
+fails closed.
 
 The report reads statements, not meanings. It does not say for which inputs
 a theorem applies; read the theorem it names. A premise it does not know is
@@ -309,12 +316,12 @@ end-to-end public-API contract directly into Lean's kernel (`leanchecker` and
 
 - Four explicit `Prop` structures partition every assumption needed across the
   suite: `Guarantee.CallerObligation` (`Ready`), `Guarantee.StdAxioms`
-  (`HashAll.Flag`), `Guarantee.MachineChecked` (the 7 premises discharged
+  (`HashAll.Flag`), `Guarantee.MachineChecked` (all 9 premises discharged
   against compiled release machine code under `--arm-chunk`: `C1`, `C1u`,
   `ChunkKernel.Calls false`, `ChunkKernel.Calls true`, `OneBlock.Short`,
-  `HashAll.Pairs`, and `Serial.Prefetch`),
-  and `Guarantee.OpenAssumptions` (the 2 remaining open kernel/dispatch
-  premises: `Walk.Batches` and `Tweak.Groups`).
+  `HashAll.Pairs`, `Serial.Prefetch`, `Walk.Batches`, and `Tweak.Groups`),
+  and `Guarantee.OpenAssumptions` (empty: 0 open kernel/dispatch premises
+  remain on AArch64).
 - `Guarantee.assumptions_consistent` proves inside Lean that all four structures
   hold simultaneously on a concrete model (non-vacuity).
 - `Guarantee.zero_assumption_invariants` proves pre-init fail-stop, `left_len`,
@@ -430,6 +437,28 @@ all 64,511 lengths `1025..=65535`, both AArch64 platforms (`NEON`, `SME2`), and
 all 16-bit `DETECTED` values (752 symbolic intervals verifying zero panics, zero
 non-stack writes, bounded in-text `prfm` loops, and full AAPCS64 + `x18` ABI
 preservation), discharging `Serial.Prefetch` under `--guarantee`.
+[`tweak_call.py`](tweak_call.py) discharges `Tweak.Groups` by proving all 10
+release-archive packed-tweak kernels (`neon_x4_packed_tweak{16,32,64}`,
+`neon_p11_packed_tweak{16,32,64}`, `sme2_packed_tweak{16,32,64}`,
+`sme2_packed_tweak64_h19`) × `OUT ∈ {16, 32}` (20 symbolic loop-induction
+proofs for arbitrary `groups ∈ [0, 2^40]` plus SME2 `SVL != 16` zero-write
+rejection) and symbolically verifying all 6 compiled
+`hash_packed_tweak_groups<N, OUT>` shims plus all 12 `packed_tweak_tail`
+helpers across all `total ∈ [1, 2^40]`, both AArch64 platforms, and all SME2
+accept/decline branches. [`walk_call.py`](walk_call.py) discharges
+`Walk.Batches` by proving all 171 release-archive walk kernels (NEON hybrid
+chunk/parent/partial kernels `k1..k10`, `kn2, kn4..kn6, kn8`, `p2..p9`, `pn2..pn10`,
+`q2..q9` at `1..=16` blocks, `sme2_packed64` at `tail_rem ∈ {0, 3..=15}`,
+`sme2_hash16_parents_512`, `sme2_hash16_chunks_512`, and
+`sme2x2_hash_chunks_512` for `groups ∈ [1, 2^40]` plus `SVL != 16`
+zero-write rejection) and verifying all four compiled `PlatformKernels` shims
+in the `-Ccodegen-units=1` probe build (`parents` for `2..=32` NEON and
+`2..=256` SME2, `chunks` universally across all `1..=16,384 B` NEON and
+`1..=131,072 B` SME2 lengths via real `ChunkState::update` suffix composition,
+and `subtree`/`children` universal `None` guards plus all 9 taken sizes for
+all `ahead : u64` across free SME2 accept/decline and contended `WORKSPACE_BUSY`
+paths with verified lease exclusivity/release) — 250 release-archive kernel
+cases and 18 compiled probe-build shims in total on AArch64.
 
 **How the two proofs meet.** The [kernel prover](../prove_hybrid.py) takes
 its reference calculation from [16 rows](../c1.py), one per block count.

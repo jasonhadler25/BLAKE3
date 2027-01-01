@@ -878,8 +878,9 @@ jobs:
     if: needs.scope.outputs.threads_isa == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     # Only the weekly run also does a fresh extraction per fault. Keep
-    # one worker, the per-command limits and the PR budget unchanged.
-    timeout-minutes: ${{ github.event_name == 'schedule' && 270 || 45 }}
+    # one Lean worker for memory headroom, and run chunk_call across 4 vCPUs
+    # with --require-closed enforcing zero open AArch64 public-API assumptions.
+    timeout-minutes: ${{ github.event_name == 'schedule' && 270 || 60 }}
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
     - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -894,7 +895,7 @@ jobs:
         python3 -m venv --without-pip "$RUNNER_TEMP/env"
         py="$RUNNER_TEMP/env/bin/python"
         echo "$RUNNER_TEMP/z3" > "$("$py" -c 'import sysconfig;print(sysconfig.get_path("purelib"))')/solver.pth"
-        "$py" -I -B tools/verify/api/run.py --suite all --jobs 1 --arm-chunk --guarantee --coverage ${{ github.event_name == 'schedule' && '--controls' || '' }}
+        "$py" -I -B tools/verify/api/run.py --suite all --jobs 1 --chunk-jobs 4 --arm-chunk --guarantee --require-closed --coverage ${{ github.event_name == 'schedule' && '--controls' || '' }}
     - name: Verify standalone blake3-servil-core Lean 4 API specification (#371)
       run: |
         python3 -B spec/lean/check.py

@@ -25,6 +25,8 @@ sys.path[:0] = [str(HERE), str(HERE.parent)]
 import check
 import aarch64 as arm
 import prove_hybrid as hybrid
+import tweak_call
+import walk_call
 import workers
 from z3 import BitVec, BitVecVal, Concat, Extract, Or, Solver, UGE, UGT, ULE, ULT, ZeroExt, unsat
 
@@ -1311,6 +1313,13 @@ class Object:
 
 def prove(case):
     image, name, stop, count, same, expected = case
+    if same in ('tweak_t16', 'tweak_t32'):
+        n_bytes, width, is_sme2, trunc16 = expected
+        steps = tweak_call.prove_tweak_kernel_every(image, name, stop, n_bytes, width, trunc16, is_sme2)
+        return (name, count, same), steps
+    if isinstance(same, str) and same.startswith('walk_'):
+        _, steps = walk_call.prove_walk_kernel(expected)
+        return (name, count, same), steps
     if same == 'table2':
         steps = hybrid.prove_table(image, name, 2, count, True)
         return (name, count, same), steps
@@ -1357,8 +1366,12 @@ def arm_shims(source, folder, tools):
     with (copy/'src/ffi_packed.rs').open('a') as fh:
         for out_w in ('16', '32'):
             fh.write(PROBE_SHORT.replace('OUT', out_w))
+        for nn in ('16', '32', '64'):
+            for oo in ('16', '32'):
+                fh.write(tweak_call.PROBE_TWEAK_GROUPS.replace('NN', nn).replace('OO', oo))
     with (copy/'src/lib.rs').open('a') as fh:
         fh.write(PROBE_PREFETCH_COLD)
+        fh.write(walk_call.WALK_PROBES)
     run('cargo', 'rustc', '--lib', '--target', check.TARGET, '--offline', '--locked', '--release',
         '--', '--emit=obj', '-Ccodegen-units=1', cwd=copy,
         env=dict(os.environ, CARGO_TARGET_DIR=str(folder/'probe-build'), CARGO_INCREMENTAL='0'))
@@ -1812,8 +1825,11 @@ def kernels(source, folder, tools, target, programs, jobs=1):
                        ('_blake3_servil_aarch64_compress_at32', '_blake3_servil_aarch64_compress_at32_end', 32)]
         k2_names = [('_blake3_servil_hybrid_k2', '_blake3_servil_hybrid_k2_end', range(1, 17)),
                     ('_blake3_servil_hybrid_kn2', '_blake3_servil_hybrid_kn2_end', (16,))]
-        all_entries = (names + [n for n, _, _ in b1_names] + [n for n, _, _ in short_names]
-                       + [n for n, _, _ in k2_names])
+        tweak_names = [spec[0] for spec in tweak_call.TWEAK_KERNEL_SPECS]
+        all_entries = sorted(set(
+            names + [n for n, _, _ in b1_names] + [n for n, _, _ in short_names]
+            + [n for n, _, _ in k2_names] + tweak_names + walk_call.WALK_ARCHIVE_ENTRIES
+        ))
         lib, dep, obj = build(source, folder, tools, target, all_entries)
         kernel, shim = Object(tools, obj), arm_shims(source, folder, tools)
         for choice, suffix, name in zip(('false', 'true'), ('', 'u'), names, strict=True):
@@ -1835,10 +1851,34 @@ def kernels(source, folder, tools, target, programs, jobs=1):
                 cases.append((image, name, stop, nbytes, kind, None))
         shim.two_chunks_shim(jobs=jobs)
         shim.prefetch_cold_shim(jobs=jobs)
+        tweak_call.check_tweak_shims(shim, jobs=jobs)
+        walk_call.check_walk_shims(shim, jobs=jobs)
         for name, stop, counts in k2_names:
             image = kernel.kernel(name, stop)
             for count in counts:
                 cases.append((image, name, stop, count, 'table2', None))
+        for name, stop, n_bytes, width, is_sme2 in tweak_call.TWEAK_KERNEL_SPECS:
+            image = kernel.kernel(name, stop)
+            for kind, trunc16 in (('tweak_t16', True), ('tweak_t32', False)):
+                cases.append((image, name, stop, n_bytes, kind, (n_bytes, width, is_sme2, trunc16)))
+        for raw in walk_call.walk_kernel_cases(kernel):
+            wkind = raw[0]
+            if wkind == 'walk_table':
+                _, _, wname, _, wblocks, per_ctr = raw
+                tag = 'walk_chunk' if per_ctr else 'walk_parent'
+                cases.append((None, wname, None, wblocks, tag, raw))
+            elif wkind == 'walk_partial':
+                _, _, wn, wpb = raw
+                cases.append((None, f'_blake3_servil_hybrid_q{wn}', None, wpb, 'walk_partial', raw))
+            elif wkind == 'walk_sme2_p64':
+                _, _, wtr = raw
+                cases.append((None, '_blake3_servil_sme2_packed64', None, wtr, 'walk_sme2_p64', raw))
+            elif wkind == 'walk_sme2_parents':
+                cases.append((None, '_blake3_servil_sme2_hash16_parents_512', None, 16, 'walk_sme2_parents', raw))
+            elif wkind == 'walk_sme2_chunks':
+                cases.append((None, '_blake3_servil_sme2_hash16_chunks_512', None, 16, 'walk_sme2_chunks', raw))
+            elif wkind == 'walk_sme2_hybrid':
+                cases.append((None, '_blake3_servil_sme2x2_hash_chunks_512', None, 18, 'walk_sme2_hybrid', raw))
         return lib, dep, prove, cases
 
     mac = target == 'x86_64-apple-darwin'
@@ -1885,18 +1925,19 @@ def main(work, jobs, target=check.TARGET):
     with tempfile.TemporaryDirectory(dir=work) as folder:
         lib, dep, worker, cases = kernels(source, Path(folder), tools, target, programs, jobs=jobs)
         expected = {(case[1], case[-3], case[-2]) for case in cases}
-        want_cases = 59 if target == check.TARGET else 42
+        want_cases = 250 if target == check.TARGET else 42
         assert len(expected) == len(cases) == want_cases, (target, len(cases), want_cases)
         for case, steps in workers.each(worker, cases, jobs):
             expected.remove(case)
             name, count, same = case
-            print(name, count, same if same in ('in place', 'b1', 'b1_32', 'short_t16', 'short_t32', 'table2') else 'input=last' if same else 'separate', steps, flush=True)
+            label = (same if isinstance(same, str) else 'input=last' if same else 'separate')
+            print(name, count, label, steps, flush=True)
         assert not expected, expected
         assert driver.inputs(source) == receipt['inputs'] == driver.inputs(driver.ROOT)
         assert driver.digest(source/'Cargo.lock') == receipt['inputs']['tools/release/Cargo.lock']
         archive = retain(lib, dep, work, Path(folder), host, target)
         if target == check.TARGET:
-            print(f'{target}: checked all eight shims (c1/c1u, in-place c1/c1u, short 16/32, two-chunks, prefetch_cold), b1/b1_32, compress_at16/32, k2/kn2 and {len(cases)} kernel cases:', archive, 'SHA-256', driver.digest(archive))
+            print(f'{target}: checked all 18 shims (c1/c1u, in-place c1/c1u, short 16/32, two-chunks, prefetch_cold, 6 tweak + 12 tail, 4 walk), all packed-tweak + walk kernels and {len(cases)} archive kernel cases:', archive, 'SHA-256', driver.digest(archive))
         else:
             print(f'{target}: checked all six shims, both one-block in-place cases, b1/b1_32, compress_at16/32 and {len(cases)} kernel cases:', archive, 'SHA-256', driver.digest(archive))
 

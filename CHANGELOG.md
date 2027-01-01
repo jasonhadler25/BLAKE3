@@ -70,6 +70,18 @@ Pre-1.0 breaking API refinements and crate rename are listed under
     compiled AArch64 release machine code (`Guarantee.MachineChecked` `5 → 7`,
     `Guarantee.OpenAssumptions` `4 → 2`, doubling zero-open-assumption
     `TreeHasher::hash` coverage to `0..=2048 B`).
+  - Closed the final two open AArch64 public-API assumptions (`Tweak.Groups`
+    and `Walk.Batches`) against compiled release machine code under
+    `--arm-chunk` (`tools/verify/api/tweak_call.py` and `walk_call.py`: `+20`
+    arbitrary-group packed-tweak kernel proofs + `6` compiled
+    `hash_packed_tweak_groups<N, OUT>` shims + `12` `packed_tweak_tail`
+    helpers across `1..=2^40`, plus `+171` release-archive NEON hybrid /
+    SME2 walk kernel proofs and all `4` compiled `PlatformKernels` shims
+    `parents`, `chunks`, `subtree`, `children` — `250` archive kernel cases
+    and `18` shims total): `Guarantee.MachineChecked` `7 → 9`,
+    `Guarantee.OpenAssumptions` `2 → 0`, and
+    `run.py --suite aarch64 --arm-chunk --guarantee --require-closed` exits
+    `0` across all 23 AArch64 public-API C2SP theorems.
 - **New convenience and throughput APIs (`d62739cb`, `d527743f`, `ab30e086`):**
   - `throughput::hash_blocks_multithreaded(mode, Blocks)` (`#930`) for
     zero-copy multi-threaded hashing of aligned `Blocks`.

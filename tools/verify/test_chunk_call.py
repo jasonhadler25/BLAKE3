@@ -1042,3 +1042,239 @@ address  pcrel length extern type    scattered symbolnum/value
             run_load('_ro_bad', store=False)
         with self.assertRaises(chunk.arm.Unproved):
             run_load('_ro_good', store=True)
+
+    def test_tweak_magic_div_and_lia_controls(self):
+        import tweak_call
+        from z3 import BitVec, BitVecVal, UGE, ULE
+        # Valid LLVM `umulh + lsr` magic multipliers for divisors 19 and 11 on [0, 2^40].
+        self.assertEqual(tweak_call.check_magic_div(0xd79435e50d79435f, 4), 19)
+        self.assertEqual(tweak_call.check_magic_div(0xba2e8ba2e8ba2e8c, 3), 11)
+        # Planted faults: off-by-1 multiplier, wrong shift, out-of-range shift/magic must fail!
+        for bad_magic, bad_shift in (
+            (0xd79435e50d79435e, 4),
+            (0xd79435e50d79435f, 3),
+            (0xd79435e50d79435f + 0x10000000, 4),
+            (0, 4),
+            (1 << 64, 4),
+            (0xd79435e50d79435f, -1),
+            (0xd79435e50d79435f, 64),
+        ):
+            with self.assertRaises(AssertionError):
+                tweak_call.check_magic_div(bad_magic, bad_shift)
+        # BV-to-LIA exact decision: n-ary flattened `bvmul`/`Distinct` and width-disjoint vars!
+        from z3 import Distinct
+        x = BitVec('total', 64)
+        y = BitVec('y', 64)
+        z = BitVec('z', 64)
+        x32 = BitVec('total', 32)
+        env, extra = {}, []
+        # N-ary flattened `bvmul` with 2 constant factors must preserve ALL factors (6*x, not 2*x!).
+        m_lia = tweak_call._bv_to_lia(BitVecVal(2, 64) * BitVecVal(3, 64) * x, env, extra)
+        self.assertIsNotNone(m_lia)
+        self.assertTrue(tweak_call.z3_holds([x == BitVecVal(5, 64)], BitVecVal(2, 64) * BitVecVal(3, 64) * x == BitVecVal(30, 64)))
+        self.assertFalse(tweak_call.z3_holds([x == BitVecVal(5, 64)], BitVecVal(2, 64) * BitVecVal(3, 64) * x == BitVecVal(10, 64)))
+        # Non-linear product `3 * x * y` and 3-ary `Distinct(x, y, z)` must return None (fail-closed -> Z3 BV fallback)!
+        self.assertIsNone(tweak_call._bv_to_lia(BitVecVal(3, 64) * x * y, {}, []))
+        self.assertIsNone(tweak_call._bv_to_lia(Distinct(x, y, z), {}, []))
+        # Same-name different-width BitVecs must not collide in `env`!
+        env2, extra2 = {}, []
+        v64 = tweak_call._bv_to_lia(x, env2, extra2)
+        v32 = tweak_call._bv_to_lia(x32, env2, extra2)
+        self.assertNotEqual(str(v64), str(v32))
+        conds = [UGE(x, BitVecVal(1, 64)), ULE(x, BitVecVal(1 << 40, 64))]
+        self.assertTrue(tweak_call.z3_holds(conds, UGE(x, BitVecVal(1, 64))))
+        self.assertFalse(tweak_call.z3_holds(conds, UGE(x, BitVecVal(2, 64))))
+        # T1 planted fault: buggy SME2 tweak shim checking `cbz x0` (ret == 0) instead of `ret != 16`
+        # must be REJECTED because decline returns symbolic `svl_dec != 16` (e.g. 32)!
+        bad_sme_shim = {
+            0x00: ('cbz', ['w6', '0x28']),
+            0x04: ('mov', ['x8', 'x0']),
+            0x08: ('mov', ['x9', 'x1']),
+            0x0c: ('mov', ['x10', 'x2']),
+            0x10: ('mov', ['x1', 'x3']),
+            0x14: ('orr', ['x2', 'x4', '#0xb']),
+            0x18: ('mov', ['x3', 'x5']),
+            0x1c: ('lsr', ['x4', 'x10', '#4']),
+            0x20: ('cbz', ['x4', '0x28']),
+            0x24: ('mov', ['x5', 'x9']),
+            0x28: ('mov', ['x0', '#0x0']),
+            0x2c: ('ret', []),
+        }
+        # Buggy shim that calls SME2 on total >= 16 and only rejects `x0 == 0` (accepting `svl_dec == 32`):
+        buggy_decline = {
+            0x00: ('cbz', ['w6', '0x30']),
+            0x04: ('lsr', ['x10', 'x2', '#4']),
+            0x08: ('cbz', ['x10', '0x30']),
+            0x0c: ('mov', ['x11', 'x1']),
+            0x10: ('mov', ['x1', 'x3']),
+            0x14: ('orr', ['x2', 'x4', '#0xb']),
+            0x18: ('mov', ['x3', 'x5']),
+            0x1c: ('mov', ['x4', 'x10']),
+            0x20: ('mov', ['x5', 'x11']),
+            0x24: ('bl', ['0x0']),
+            0x28: ('cbz', ['x0', '0x30']),            # BUG: treats svl=32 as accepted!
+            0x2c: ('lsl', ['x0', 'x10', '#4']),
+            0x30: ('ret', []),
+        }
+        buggy_rels = {0x24: ('ARM64_RELOC_BRANCH26', '_blake3_servil_sme2_packed_tweak16')}
+        with self.assertRaises(AssertionError):
+            tweak_call.prove_tweak_shim(buggy_decline, buggy_rels, {'_s': 0}, 0, 16, 32, {})
+
+    def test_walk_guard_and_shim_fault_controls(self):
+        import struct
+        import walk_call
+        from z3 import BitVec, BitVecVal, Concat, ZeroExt
+        # 1. `_verify_guard_none`: valid `flat_subtree_takes` guard passes; faulty guard allowing
+        #    `128 KiB` (0x20000) or `NEON` (platform == 0) must be rejected!
+        valid_guard = [
+            ('cbz', ['w6', '0x28']),                  # 0x00: platform == 0 (NEON) -> ret 0
+            ('sub', ['x8', 'x1', '#0x1']),            # 0x04
+            ('eor', ['x9', 'x1', 'x8']),              # 0x08
+            ('cmp', ['x9', 'x8']),                    # 0x0c: power of two check
+            ('b.ls', ['0x28']),                       # 0x10
+            ('sub', ['x8', 'x1', '#0x40', 'lsl #12']),# 0x14: len - 256 KiB
+            ('cmp', ['x8', '#0xc0', 'lsl #12']),      # 0x18: <= 768 KiB (i.e. len <= 1 MiB)
+            ('b.hi', ['0x28']),                       # 0x1c
+            ('b', ['0x20']),                          # 0x20: taken branch (reloc)
+            ('nop', []),                              # 0x24
+            ('mov', ['x0', '#0x0']),                  # 0x28: None
+            ('ret', []),                              # 0x2c
+        ]
+        g_code = {4 * i: insn for i, insn in enumerate(valid_guard)}
+        g_rels = {0x20: ('ARM64_RELOC_BRANCH26', '_taken', 0)}
+        g_prog = {'code': g_code, 'rels': g_rels, 'syms': {'_probe_walk_subtree': 0}, 'text': bytes(0x30)}
+        walk_call._verify_guard_none(g_prog, True)
+        # Fault 1a: drop `platform == 0` guard -> NEON reaches taken branch!
+        bad_neon = dict(g_code)
+        bad_neon[0x00] = ('nop', [])
+        with self.assertRaisesRegex(AssertionError, 'reached taken branch'):
+            walk_call._verify_guard_none({**g_prog, 'code': bad_neon}, True)
+        # Fault 1b: lower bound changed from 256 KiB to 128 KiB -> 128 KiB reaches taken branch!
+        bad_lo = dict(g_code)
+        bad_lo[0x14] = ('sub', ['x8', 'x1', '#0x20', 'lsl #12'])
+        with self.assertRaisesRegex(AssertionError, 'reached taken branch'):
+            walk_call._verify_guard_none({**g_prog, 'code': bad_lo}, True)
+        # Fault 1c: None-path clobbering callee-saved x19 or touching Darwin x18 -> rejected!
+        bad_x19 = dict(g_code)
+        bad_x19[0x28] = ('mov', ['x19', '#0x0'])
+        with self.assertRaisesRegex(AssertionError, 'callee x19 clobbered'):
+            walk_call._verify_guard_none({**g_prog, 'code': bad_x19}, True)
+        bad_gx18 = dict(g_code)
+        bad_gx18[0x28] = ('mov', ['x18', '#0x0'])
+        with self.assertRaisesRegex(AssertionError, 'x18 touched'):
+            walk_call._verify_guard_none({**g_prog, 'code': bad_gx18}, True)
+
+        # W3 regression control: AArch64 `udiv` must perform UNSIGNED division (not signed bvsdiv)!
+        u_m = chunk.arm.Machine({}, {})
+        u_sym = BitVec('u_num', 64)
+        u_m.x[1] = u_sym
+        u_m.x[2] = BitVecVal(2, 64)
+        self.assertTrue(walk_call._step_extra(u_m, 0, 'udiv', ['x0', 'x1', 'x2'], b''))
+        from z3 import Solver as Z3Solver, unsat as z3_unsat
+        us = Z3Solver()
+        us.add(u_sym == BitVecVal(0xffff_ffff_ffff_ffff, 64), u_m.x[0] != BitVecVal(0x7fff_ffff_ffff_ffff, 64))
+        self.assertEqual(us.check(), z3_unsat)
+
+        # 2. Synthetic `parents(2)` + `WORKSPACE_BUSY` casab/stlrb + rodata/ABI fault controls!
+        casab_word = 0x08e07c00 | (8 << 16) | (14 << 5) | 9  # casab w8, w9, [x14]
+        base_insns = [
+            ('sub', ['sp', 'sp', '#0x20']),           # 0x00
+            ('stp', ['x29', 'x30', '[sp, #0x10]']),   # 0x04
+            ('str', ['x0', '[sp]']),                  # 0x08: table[0] = children
+            ('adrp', ['x14', '0x0']),                 # 0x0c: WORKSPACE_BUSY
+            ('add', ['x14', 'x14', '#0x0']),          # 0x10
+            ('mov', ['w8', '#0x0']),                  # 0x14
+            ('mov', ['w9', '#0x1']),                  # 0x18
+            ('<unknown>', []),                        # 0x1c: casab w8, w9, [x14]
+            ('mov', ['x0', 'sp']),                    # 0x20: tab_ptr
+            ('mov', ['x1', '#0x1']),                  # 0x24: blocks = 1
+            ('orr', ['x4', 'x3', '#0x4']),            # 0x28: flags | PARENT
+            ('mov', ['x3', '#0x0']),                  # 0x2c: counter = 0
+            ('bl', ['0x0']),                          # 0x30: _blake3_servil_hybrid_k1
+            ('adrp', ['x14', '0x0']),                 # 0x34: WORKSPACE_BUSY
+            ('add', ['x14', 'x14', '#0x0']),          # 0x38
+            ('stlrb', ['wzr', '[x14]']),              # 0x3c: release lease
+            ('mov', ['x0', '#0x1']),                  # 0x40: return 1 parent
+            ('ldp', ['x29', 'x30', '[sp, #0x10]']),   # 0x44
+            ('add', ['sp', 'sp', '#0x20']),           # 0x48
+            ('ret', []),                              # 0x4c
+        ]
+        raw_text = bytearray(4 * len(base_insns))
+        struct.pack_into('<I', raw_text, 0x1c, casab_word)
+        w_code = {4 * i: insn for i, insn in enumerate(base_insns)}
+        w_rels = {
+            0x0c: ('ARM64_RELOC_PAGE21', 'WORKSPACE_BUSY', 0),
+            0x10: ('ARM64_RELOC_PAGEOFF12', 'WORKSPACE_BUSY', 0),
+            0x30: ('ARM64_RELOC_BRANCH26', '_blake3_servil_hybrid_k1', 0),
+            0x34: ('ARM64_RELOC_PAGE21', 'WORKSPACE_BUSY', 0),
+            0x38: ('ARM64_RELOC_PAGEOFF12', 'WORKSPACE_BUSY', 0),
+        }
+        w_prog = {
+            'code': w_code, 'rels': w_rels, 'syms': {'_probe_walk_parents': 0},
+            'text': bytes(raw_text), 'rodata_raw': bytes(32), 'rodata_ptrs': {},
+            'ext_fn_ptrs': {}, 'rodata_syms': {'_ro_gap': 0x1008, '_ro_bad': 0x1010},
+            'rodata_base': 0x1000, 'rodata_size': 32,
+            'rodata_valid': set(range(0, 8)) | set(range(16, 32)),
+            'rodata_poisoned': set(range(16, 24)),
+            'func_names': [], 'func_idx': {},
+        }
+        # Clean synthetic shim passes (and restores WORKSPACE_BUSY == 0)!
+        walk_call._verify_parents_one(w_prog, 2, 0, False, True)
+        # Fault 2a: ROOT flag leaked into parent flags (`flags | PARENT | ROOT`) -> rejected!
+        bad_root = dict(w_code)
+        bad_root[0x28] = ('orr', ['x4', 'x3', '#0xc'])
+        with self.assertRaisesRegex(AssertionError, 'bad parent packed flags'):
+            walk_call._verify_parents_one({**w_prog, 'code': bad_root}, 2, 0, False, True)
+        # Fault 2b: non-zero counter on parent -> rejected!
+        bad_ctr = dict(w_code)
+        bad_ctr[0x2c] = ('mov', ['x3', '#0x1'])
+        with self.assertRaisesRegex(AssertionError, 'parent counter'):
+            walk_call._verify_parents_one({**w_prog, 'code': bad_ctr}, 2, 0, False, True)
+        # Fault 2c: Darwin x18 touched -> rejected!
+        bad_x18 = dict(w_code)
+        bad_x18[0x40] = ('mov', ['x18', '#0x1'])
+        with self.assertRaisesRegex(AssertionError, 'x18 touched'):
+            walk_call._verify_parents_one({**w_prog, 'code': bad_x18}, 2, 0, False, True)
+        # Fault 2d: misaligned SP before `bl` -> rejected!
+        bad_sp = dict(w_code)
+        bad_sp[0x00] = ('sub', ['sp', 'sp', '#0x18'])
+        with self.assertRaisesRegex(AssertionError, 'unaligned SP'):
+            walk_call._verify_parents_one({**w_prog, 'code': bad_sp}, 2, 0, False, True)
+        # Fault 2e: PAGEOFF12 base-register mismatch -> rejected!
+        bad_base = dict(w_code)
+        bad_base[0x10] = ('add', ['x14', 'x0', '#0x0'])
+        with self.assertRaisesRegex(AssertionError, 'PAGEOFF12 add base mismatch'):
+            walk_call._verify_parents_one({**w_prog, 'code': bad_base}, 2, 0, False, True)
+        # Fault 2f: unmapped rodata gap & poisoned relocation reads -> rejected!
+        for bad_sym, err_pat in (('_ro_gap', 'unmapped rodata gap'), ('_ro_bad', 'unresolved/unsupported rodata')):
+            bad_ro = dict(w_code)
+            bad_ro[0x0c] = ('adrp', ['x12', '0x0'])
+            bad_ro[0x10] = ('ldr', ['x12', '[x12]'])
+            bad_ro_rels = dict(w_rels)
+            bad_ro_rels[0x0c] = ('ARM64_RELOC_PAGE21', bad_sym, 0)
+            bad_ro_rels[0x10] = ('ARM64_RELOC_PAGEOFF12', bad_sym, 0)
+            with self.assertRaisesRegex(chunk.arm.Unproved, err_pat):
+                walk_call._verify_parents_one({**w_prog, 'code': bad_ro, 'rels': bad_ro_rels}, 2, 0, False, True)
+        # Fault 2g: WORKSPACE_BUSY lease leaked (`stlrb` omitted) -> rejected inside `_run_walk`!
+        bad_lease = dict(w_code)
+        bad_lease[0x3c] = ('nop', [])
+        with self.assertRaisesRegex(AssertionError, 'holding WORKSPACE_BUSY lease'):
+            walk_call._verify_parents_one({**w_prog, 'code': bad_lease}, 2, 0, False, True)
+        # Fault 2h: accessing SME2_WORKSPACE without acquiring WORKSPACE_BUSY lease -> rejected!
+        bad_ws = dict(w_code)
+        bad_ws[0x0c] = ('adrp', ['x14', '0x0'])
+        bad_ws[0x10] = ('add', ['x14', 'x14', '#0x0'])
+        bad_ws[0x1c] = ('str', ['x8', '[x14]'])
+        bad_ws_rels = dict(w_rels)
+        bad_ws_rels[0x0c] = ('ARM64_RELOC_PAGE21', 'SME2_WORKSPACE', 0)
+        bad_ws_rels[0x10] = ('ARM64_RELOC_PAGEOFF12', 'SME2_WORKSPACE', 0)
+        with self.assertRaisesRegex(AssertionError, 'without WORKSPACE_BUSY lease'):
+            walk_call._verify_parents_one({**w_prog, 'code': bad_ws, 'rels': bad_ws_rels}, 2, 0, False, True)
+        # Fault 2i: calling chunk kernel `k2` with `blocks == 1` -> rejected (not proved for blocks=1)!
+        bad_k2 = dict(w_code)
+        bad_k2[0x08] = ('stp', ['x0', 'x0', '[sp]'])
+        bad_k2_rels = dict(w_rels)
+        bad_k2_rels[0x30] = ('ARM64_RELOC_BRANCH26', '_blake3_servil_hybrid_k2', 0)
+        with self.assertRaisesRegex(AssertionError, 'non-parent kernel called with blocks=1'):
+            walk_call._verify_parents_one({**w_prog, 'code': bad_k2, 'rels': bad_k2_rels}, 2, 0, False, True)
+

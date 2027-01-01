@@ -20,10 +20,16 @@ import Started
 
     1. `CallerObligation` — the crate's stated caller contract (`initialize()` ran).
     2. `StdAxioms`        — standard-library `AtomicBool` load/store reply hypotheses.
-    3. `MachineChecked`   — the 7 kernel/shim premises checkable against
-                            compiled release machine code under `run.py --arm-chunk`.
-    4. `OpenAssumptions`  — the remaining 2 open kernel/dispatch premises not yet
-                            mechanically discharged from compiled release machine code.
+    3. `MachineChecked`   — all 9 AArch64 kernel/shim premises mechanically discharged
+                            under `run.py --arm-chunk`: all 250 kernel cases proved from
+                            the unchanged release archive `libblake3_servil_core.rlib`
+                            (with `2^40`-group induction domain bounds on `Tweak.Groups`
+                            and `Walk.Batches`, while Lean quantifies over `usize`) and
+                            all 18 Rust shims verified in a separate `-Ccodegen-units=1`
+                            probe build.
+    4. `OpenAssumptions`  — empty (0 open kernel/dispatch premises remain on AArch64;
+                            `run.py --suite aarch64 --arm-chunk --guarantee --require-closed`
+                            exits 0; x86-64 retains open batch/CPU-flag assumptions).
 
     Any new assumption introduced anywhere in the sub-theorems invoked here
     fails to typecheck unless explicitly declared in one of these four structures.
@@ -44,8 +50,9 @@ structure StdAxioms (hot : RootCalls) : Prop where
 
 /-- Premises mechanically discharged against compiled release machine code in the
     same `run.py --arm-chunk` run (`C1`, `C1u`, `ChunkKernel.Calls false`,
-    `ChunkKernel.Calls true`, `OneBlock.Short`, `HashAll.Pairs`, and `Serial.Prefetch`). -/
-structure MachineChecked (host : Runtime) (hot : RootCalls) : Prop where
+    `ChunkKernel.Calls true`, `OneBlock.Short`, `HashAll.Pairs`, `Serial.Prefetch`,
+    `Walk.Batches`, and `Tweak.Groups`). -/
+structure MachineChecked (host : Runtime) (pending : Pending) (hot : RootCalls) (tweak : TweakGroups) : Prop where
   c1 : OneBlock.C1 host
   c1u : Top.C1u host
   chunk_ordinary : ChunkKernel.Calls hot false
@@ -53,27 +60,27 @@ structure MachineChecked (host : Runtime) (hot : RootCalls) : Prop where
   short_le32 : OneBlock.Short host
   pairs : HashAll.Pairs hot
   prefetch : Serial.Prefetch host
-
-/-- Remaining open kernel/dispatch assumptions not yet mechanically discharged from
-    compiled release machine code (`Walk.Batches` and `Tweak.Groups`). -/
-structure OpenAssumptions (host : Runtime) (pending : Pending) (hot : RootCalls) (tweak : TweakGroups) : Prop where
   batches : ∀ (k : Backend.K) (stop : Nat),
     Batches (@Blake3_servil_coreTreeKernels host pending hot) k (Backend.width k.platform) (Backend.domain k) stop
   tweak_groups : Tweak.Groups tweak
 
-/-- Derive `Serial.Lower` mechanically inside Lean from the four assumption records. -/
-theorem toLower {host : Runtime} {pending : Pending} {hot : RootCalls} {tweak : TweakGroups}
-    (hc : CallerObligation host) (hs : StdAxioms hot) (hm : MachineChecked host hot)
-    (ho : OpenAssumptions host pending hot tweak) :
-    Serial.Lower host pending hot :=
-  ⟨hc.ready, HashAll.available hot hs.flag, hm.c1, hm.chunk_ordinary, ho.batches⟩
+/-- Remaining open kernel/dispatch assumptions not yet mechanically discharged from
+    compiled release machine code: NONE (0 open premises on AArch64). -/
+structure OpenAssumptions (host : Runtime) (pending : Pending) (hot : RootCalls) (tweak : TweakGroups) : Prop where
 
-/-- Derive `HashAll.Inputs` mechanically inside Lean from the four assumption records. -/
+/-- Derive `Serial.Lower` mechanically inside Lean from the assumption records. -/
+theorem toLower {host : Runtime} {pending : Pending} {hot : RootCalls} {tweak : TweakGroups}
+    (hc : CallerObligation host) (hs : StdAxioms hot) (hm : MachineChecked host pending hot tweak)
+    (_ho : OpenAssumptions host pending hot tweak) :
+    Serial.Lower host pending hot :=
+  ⟨hc.ready, HashAll.available hot hs.flag, hm.c1, hm.chunk_ordinary, hm.batches⟩
+
+/-- Derive `HashAll.Inputs` mechanically inside Lean from the assumption records. -/
 theorem toInputs {host : Runtime} {pending : Pending} {hot : RootCalls} {tweak : TweakGroups}
-    (hc : CallerObligation host) (hs : StdAxioms hot) (hm : MachineChecked host hot)
-    (ho : OpenAssumptions host pending hot tweak) :
+    (hc : CallerObligation host) (hs : StdAxioms hot) (hm : MachineChecked host pending hot tweak)
+    (_ho : OpenAssumptions host pending hot tweak) :
     HashAll.Inputs host pending hot :=
-  ⟨hc.ready, hm.chunk_unrolled, hm.pairs, hm.c1u, HashAll.available hot hs.flag, hm.c1, ho.batches⟩
+  ⟨hc.ready, hm.chunk_unrolled, hm.pairs, hm.c1u, HashAll.available hot hs.flag, hm.c1, hm.batches⟩
 
 private theorem root32_or_idemp (k : KeyWords) (f : U8) (b : ByteArray) (t : UInt64) :
     root32 k (OneBlock.root f).val.toUInt32 b t = root32 k f.val.toUInt32 b t := by
@@ -121,7 +128,7 @@ theorem assumptions_consistent (p : platform.Platform) :
       @platform.Platform.detect host = ok p ∧
       CallerObligation host ∧
       StdAxioms hot ∧
-      MachineChecked host hot ∧
+      MachineChecked host pending hot tweak ∧
       OpenAssumptions host pending hot tweak := by
   obtain ⟨g, hgroups⟩ := Tweak.realized
   obtain ⟨h0, det0, c1, c1u⟩ := Top.compatible p
@@ -144,8 +151,8 @@ theorem assumptions_consistent (p : platform.Platform) :
   exact ⟨h', Backend.exampleRows, r', g, det',
     ⟨p, det'⟩,
     ⟨flag'⟩,
-    ⟨c1', c1u', ord', unr', shortModel_spec h0, pairs', fun _ _ _ => rfl⟩,
-    ⟨Backend.witness h' r', hgroups⟩⟩
+    ⟨c1', c1u', ord', unr', shortModel_spec h0, pairs', fun _ _ _ => rfl, Backend.witness h' r', hgroups⟩,
+    ⟨⟩⟩
 
 /-- Public invariants proved with ZERO assumptions (neither caller obligations,
     nor standard-library axioms, nor machine-code checks, nor open kernel premises). -/
@@ -175,8 +182,8 @@ theorem zero_assumption_invariants [pending : Pending] [hot : RootCalls] [g : Tw
     ZERO `OpenAssumptions`, and ZERO `StdAxioms`. Covers cold `initialize()` through
     1 KiB hashing, 2 KiB `TreeHasher::hash`, and `Compressor::compress_at` /
     `compress_at_16` across all 64-bit counters. -/
-theorem machine_checked_api [host : Runtime] [pending : Pending] [hot : RootCalls]
-    (hm : MachineChecked host hot) :
+theorem machine_checked_api [host : Runtime] [pending : Pending] [hot : RootCalls] [g : TweakGroups]
+    (hm : MachineChecked host pending hot g) :
     -- 1. Cold `initialize()` -> `convenience::hash` & `hash_with` (0..=1024 B), no `CallerObligation` needed
     (∀ (r : Runtime) (before now : U8) (checks : Result (platform.Platform × Usize)) (seen : U16) (x : Input),
       x.val.length ≤ 1024 →
@@ -209,8 +216,8 @@ theorem machine_checked_api [host : Runtime] [pending : Pending] [hot : RootCall
     and `MachineChecked` (discharged by `--arm-chunk`) — ZERO `OpenAssumptions` and
     ZERO `StdAxioms`. Covers 0..=1024 B convenience calls (all 4 modes) and 0..=64 B
     `Compressor` XOF windows across all counters `< 2^58`. -/
-theorem machine_checked_api_after_init [host : Runtime] [pending : Pending] [hot : RootCalls]
-    (hc : CallerObligation host) (hm : MachineChecked host hot) :
+theorem machine_checked_api_after_init [host : Runtime] [pending : Pending] [hot : RootCalls] [g : TweakGroups]
+    (hc : CallerObligation host) (hm : MachineChecked host pending hot g) :
     (∀ (x : Input), x.val.length ≤ 1024 →
       ∃ v, convenience.hash x = ok v ∧ convenience.hash_with .Plain x = ok v ∧
         v.val.map byte = (Blake3.hash (bytes x.val) 32).data.toList) ∧
@@ -243,7 +250,7 @@ theorem machine_checked_api_after_init [host : Runtime] [pending : Pending] [hot
     parameterized by the four typed assumption records (`CallerObligation`, `StdAxioms`,
     `MachineChecked`, and `OpenAssumptions`). -/
 theorem full_public_api [host : Runtime] [pending : Pending] [hot : RootCalls] [g : TweakGroups]
-    (hc : CallerObligation host) (hs : StdAxioms hot) (hm : MachineChecked host hot)
+    (hc : CallerObligation host) (hs : StdAxioms hot) (hm : MachineChecked host pending hot g)
     (ho : OpenAssumptions host pending hot g) :
     -- 1. `convenience::hash` (all lengths)
     (∀ x : Input, ∃ v, convenience.hash x = ok v ∧ convenience.hash_with .Plain x = ok v ∧
@@ -296,9 +303,9 @@ theorem full_public_api [host : Runtime] [pending : Pending] [hot : RootCalls] [
      fun m own => Entry.equivalent hlower hm.prefetch hinputs m own,
      fun ctx own => Entry.derive hlower hm.prefetch hinputs ctx own,
      fun ctx own x t h ht => Entry.window hlower hm.short_le32 ctx own x t h ht,
-     fun {_} s xs ts ys hw nx nt => Tweak.many havail hm.c1 hm.short_le32 ho.tweak_groups s xs ts ys hw nx nt,
+     fun {_} s xs ts ys hw nx nt => Tweak.many havail hm.c1 hm.short_le32 hm.tweak_groups s xs ts ys hw nx nt,
      fun {_} s xs ts ys hw bad => Tweak.mismatch havail s xs ts ys hw bad,
-     fun {_} s xs ts ys hw nx nt => Tweak.many32 havail hm.c1 hm.short_le32 ho.tweak_groups s xs ts ys hw nx nt,
+     fun {_} s xs ts ys hw nx nt => Tweak.many32 havail hm.c1 hm.short_le32 hm.tweak_groups s xs ts ys hw nx nt,
      fun {_} s xs ts ys hw bad => Tweak.mismatch32 havail s xs ts ys hw bad⟩
 
 /-- End-to-end startup through arbitrary-length `convenience::hash` and `hash_with`,
@@ -306,7 +313,7 @@ theorem full_public_api [host : Runtime] [pending : Pending] [hot : RootCalls] [
 theorem full_launch [pending : Pending] [hot : RootCalls] [g : TweakGroups]
     (r : Runtime) (before now : U8) (checks : Result (platform.Platform × Usize)) (seen : U16)
     (hs : StdAxioms hot)
-    (hm : ∀ p, MachineChecked (Launch.after r now p) hot)
+    (hm : ∀ p, MachineChecked (Launch.after r now p) pending hot g)
     (ho : ∀ p, OpenAssumptions (Launch.after r now p) pending hot g)
     (x : Input) :
     Launch.invoke r before now checks seen (fun h => @convenience.hash h pending hot x) =
